@@ -1,4 +1,9 @@
-"""在线进程日志初始化。"""
+"""在线进程日志初始化：在项目根 ``log/`` 下挂两个按天轮转的文件 sink。
+
+``INFO_YYYY-MM-DD.log`` 收 INFO / WARNING，``ERROR_YYYY-MM-DD.log`` 只收 ERROR；
+两者都 ``rotation="00:00"``、``retention="7 day"``、``compression=None``，
+``log_dir`` 为空时落到项目根 ``log/``。
+"""
 from loguru import logger
 from pathlib import Path
 import time

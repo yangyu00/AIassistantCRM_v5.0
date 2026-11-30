@@ -18,7 +18,7 @@ from app_config import resolve_port
 LOG_DIR = ""
 
 # 在线服务监听端口：唯一来源是项目根 .env 的 CRM_PORT（默认 8989），
-# 由 app_config.load_config() 解析；改端口只改 .env 一行并重启进程。
+# 由 app_config.resolve_port() 解析；改端口只改 .env 一行并重启进程。
 FASTAPI_CONFIG = {"host": "0.0.0.0", "port": resolve_port(), "reload": False}
 # 业务路由
 MARKET_ASSISTANT_URL = "/api/speechQryService"

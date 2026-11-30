@@ -42,7 +42,7 @@ async with IOPClient() as client:
 7. **token 失效自愈**：`auth_failed=True` 时（HTTP 401/403、`res_code` 命中 `IOP_AUTH_FAILURE_CODES`、或错误描述命中 `IOP_AUTH_FAILURE_KEYWORDS`），`invalidate()` 清空本地 token → `ensure_token(force=True)` 跳过冷却短路重刷一次 → 用新 token **重试一次**标签查询。`IOP_AUTH_RETRY_ENABLED=0` 可关闭。
 8. **瞬时故障重试**：标签查询返回「系统繁忙」等临时性失败时（`res_code` 命中 `IOP_LABELS_RETRY_CODES`、错误描述命中 `IOP_LABELS_RETRY_KEYWORDS`，或 HTTP 5xx / 429 / 408、网络异常、响应解析 / 结构异常），在**同一次 `get_customer_labels_with_status()` 调用内**按 `IOP_LABELS_RETRY_MAX_ATTEMPTS`（默认 3，含首次）重试，间隔复用 `IOP_RETRY_BACKOFF_*` 的指数退避。`ok` / `ok_empty`（号码真的没标签）、确定性业务错误、`token_unavailable` 一律不重试；认证失败仍只走第 7 条自愈路径，两条路径可叠加但 token 最多重刷一次。`IOP_LABELS_RETRY_ENABLED=0` 可关闭。重试成功返回正常 `status`；全部失败返回最后一次失败的 `status` 并降级 `{}`，日志记 `IOP 标签查询未取得标签 ... 不再重试`。
 
-   典型报文（用户实测）：`HTTP 200 + {"res_code": "99990060", "res_desc": "System is busy, please try later."}`。此前它属于 `business_error`，一次请求直接降级空标签，诊断话术里的 `#标签名&` 就原样留在前台；现在第 1 次请求内部就会再试，通常当场拿到标签并完成替换。
+   典型报文（用户实测）：`HTTP 200 + {"res_code": "99990060", "res_desc": "System is busy, please try later."}`。这类响应在第 1 次请求内部按 `IOP_LABELS_RETRY_*` 有限次重试，通常当场拿到标签并完成替换。
 
 ## 3. 上游约定（不可改动）
 
@@ -117,7 +117,7 @@ python -c "from IOP import IOPConfig; print(IOPConfig.load())"
 1. **冷却短路（0 次 HTTP）**：上一轮 token 刷新全失败后 `IOP_RETRY_COOLDOWN=5` 秒内，`ensure_token()` 拿锁前直接返回，`get_customer_labels_with_status()` 返回 `token_unavailable`。日志有 `IOP token 处于失败冷却期` 与 `IOP 标签为空 ... reason=token_unavailable`。
 2. **标签端点认证类快速失败（1 次 HTTP，几十 ms）**：两个部署目录共用同一 `client_id` 时，一方刷新会把另一方的 token 顶掉，上游返回 `HTTP 200 + res_code=1001 / access_token invalid`。客户端会自动 invalidate + 重刷 + 重试一次，日志有 `IOP 标签查询疑似 token 失效` → `IOP token 失效自动重刷成功`。
 
-3. **标签端点系统繁忙（本次已修复）**：上游偶发 `HTTP 200 + {"res_code": "99990060", "res_desc": "System is busy, please try later."}`，旧版一次请求直接降级 `business_error`，诊断话术里的 `#标签名&` 就原样留在前台；再发一次请求上游又正常，于是表现为「连续 3 次测试，前两次标签没转化成值、第 3 次成功」。现在门面内部按 `IOP_LABELS_RETRY_*` 有限次重试，日志依次为 `IOP 标签查询瞬时故障 ... 允许有限次重试` → `IOP 标签查询瞬时故障重试 | attempt=...` → `IOP 标签查询重试成功`；只有全部失败才 `IOP 标签查询未取得标签 ... 不再重试`。重试期间不会重刷 token、不会把空标签结果缓存到下一个请求。
+3. **标签端点系统繁忙**：上游偶发 `HTTP 200 + {"res_code": "99990060", "res_desc": "System is busy, please try later."}` 时，门面内部按 `IOP_LABELS_RETRY_*` 有限次重试，日志依次为 `IOP 标签查询瞬时故障 ... 允许有限次重试` → `IOP 标签查询瞬时故障重试 | attempt=...` → `IOP 标签查询重试成功`；只有全部失败才 `IOP 标签查询未取得标签 ... 不再重试`。重试期间不会重刷 token、不会把空标签结果缓存到下一个请求。
 
 **先抓一次 token 端点原始响应，确认 `expires_in` 的字段名与单位**：
 

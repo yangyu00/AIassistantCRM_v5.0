@@ -1,7 +1,9 @@
-"""项目根级运行配置：唯一来源 ``./.env``，唯一入口 ``load_config()``。
+"""项目根级运行配置：唯一来源是 ``./.env``。
 
-不读系统环境变量，没有第二套解析入口；
-``main.py`` 与 ``start_project.sh`` 共用本模块，避免两处端口口径漂移。
+不读系统环境变量，没有第二套解析入口；``load_config()`` 返回冻结的
+``RootConfig``，``resolve_port()`` 是给 ``main.py`` 与 ``start_project.sh``
+用的单行端口入口（内部调用 ``load_config()``），两者共用同一份解析，
+避免两处端口口径漂移。
 """
 from __future__ import annotations
 
@@ -40,7 +42,11 @@ def _read_env(env_path) -> dict[str, str]:
 
 
 def load_config(*, env_path=None) -> RootConfig:
-    """读一次项目根 ``.env`` 并冻结；改完重启进程生效。"""
+    """读一次项目根 ``.env`` 并冻结；改完重启进程生效。
+
+    ``CRM_PORT`` 必须是 1~65535 的整数：缺文件告警后回落 ``DEFAULT_PORT``，
+    缺键静默回落 ``DEFAULT_PORT``，显式写了非法值则抛 ``ValueError`` 退出。
+    """
     v = _read_env(Path(env_path) if env_path is not None else ENV_PATH)
     if PORT_ENV_KEY not in v:
         # 缺键静默回落默认值。
