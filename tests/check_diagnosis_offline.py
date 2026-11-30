@@ -555,6 +555,36 @@ def main():
           ProductInfoByLossControl("x", {}).output_script
           == "无历史话术记录")
 
+    # 控损大模块空行：写入侧续行解析必须保留样例里的模块空行，
+    # 在线侧 HTML 里「一、客户诊断」与「二、挽留策略」之间必须是 <br><br>。
+    from sftp_avl2db.parsers.continuation import (       # noqa: E402
+        ContinuationParser)
+    loss_rows = list(ContinuationParser().parse(
+        SAMPLES / "F0959120261110000000.AVL"))
+    check("控损样例解析出 2 条记录",
+          len(loss_rows) == 2, str(len(loss_rows)))
+    loss_raw = loss_rows[1][4]
+    check("控损续行解析保留大模块之间的空行（strategy_name 含 \\n\\n）",
+          "\n\n" in loss_raw and "<$B>二、挽留策略</>" in loss_raw,
+          repr(loss_raw[:100]))
+    loss_html = ProductInfoByLossControl(
+        "202609180955095402", {"strategy_name": loss_raw}).output_script
+    check("控损话术输出：一、客户诊断 与 二、挽留策略 之间有空行",
+          "<br><br><b>二、挽留策略</b>" in loss_html,
+          repr(loss_html[max(0, loss_html.find("二、挽留策略") - 60):
+                         loss_html.find("二、挽留策略") + 20]))
+    # 历史库里被吃掉空行的旧数据，输出层也要补齐模块空行，且不重复插入。
+    loss_raw_legacy = loss_raw.replace("\n\n", "\n")
+    loss_html_legacy = ProductInfoByLossControl(
+        "202609180955095402",
+        {"strategy_name": loss_raw_legacy}).output_script
+    check("控损话术输出：旧数据缺空行时仍补齐大模块间空行",
+          "<br><br><b>二、挽留策略</b>" in loss_html_legacy,
+          repr(loss_html_legacy[max(0, loss_html_legacy.find("二、挽留策略") - 60):
+                               loss_html_legacy.find("二、挽留策略") + 20]))
+    check("控损话术输出：已有空行不重复插入，补齐后与标准输出一致",
+          loss_html == loss_html_legacy, repr(loss_html[:80]))
+
     print("=== 1g. 对象依赖按业务收窄（画像只属于商机）===")
     portrait_attrs = ("portrait", "_portrait", "custom_label_info",
                       "selling_point_rows", "queried_label_ids",

@@ -344,7 +344,7 @@ return "\n".join(lines).strip().replace("\n", "<br>")
 
 **控损（`loss_control/rewrite.py`）**
 
-`product_name="控损业务专用"`；`record` 无 `strategy_name` → 输出「无历史话术记录」；有值 → `parse_custom_tags(raw).strip().replace("\n", "<br>")`。
+`product_name="控损业务专用"`；`record` 无 `strategy_name` → 输出「无历史话术记录」；有值 → `parse_custom_tags(raw).strip()` 后由 `_ensure_module_blank_lines()` 保证大模块（「一、客户诊断」/「二、挽留策略」这类中文序号标题）之间存在空行——原文已有空行不重复插入、历史库里被吃掉空行的旧数据补一行，最后 `.replace("\n", "<br>")`，模块间即 `<br><br>`。
 
 `parse_custom_tags()` 是模块级纯函数，按「就近取标签」扫描，正则为 `<\$([^>]+)>`、`<#([0-9A-Fa-f]{6})>`、`</>`，另有内嵌色码 `#([0-9A-Fa-f]{6})`：
 

@@ -295,7 +295,7 @@ python -m sftp_avl2db --task F09633 --date 20261120 \
 | 4 | `city_id` | `TEXT` | 地市 |
 | 5 | `strategy_name` | `TEXT` | 含裸换行的自定义标签话术；**在线侧唯一消费列** |
 
-续行解析（`parsers/continuation.py`）：以行首 `YYYY-MM-DD` 判定新记录；`strip_eol()` 只去 `\n`、再只剥**一个** ASCII 反斜杠（不能用 `rstrip('\\')`，否则 GBK 尾字节 `0x5C` 的汉字会被削成乱码）；起始行 `>=5` 列取前 5 列、`==4` 列补空 `strategy_name`、`<4` 列整条跳过；空物理行与文件开头孤立续行跳过；最后一条单独入库。
+续行解析（`parsers/continuation.py`）：以行首 `YYYY-MM-DD` 判定新记录；`strip_eol()` 只去 `\n`、再只剥**一个** ASCII 反斜杠（不能用 `rstrip('\\')`，否则 GBK 尾字节 `0x5C` 的汉字会被削成乱码）；起始行 `>=5` 列取前 5 列、`==4` 列补空 `strategy_name`、`<4` 列整条跳过；记录内部的空续行（如控损样例里「一、客户诊断」与「二、挽留策略」之间那行 `\`）原样保留为 `strategy_name` 里的模块空行，记录末尾空行在入库前 `rstrip("\n")` 去掉；文件开头的孤立续行 / 空行跳过；最后一条单独入库。
 
 两类库都以主键 + `INSERT ... ON CONFLICT DO UPDATE`（upsert） 保证幂等，`op_time` 不进主键（每日全量覆盖最新批次）；连接 PRAGMA 口径见本文档第 9 节第 4 条，此处不重复。
 

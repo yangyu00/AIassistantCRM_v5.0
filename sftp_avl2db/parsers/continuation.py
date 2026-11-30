@@ -31,6 +31,12 @@ def split_head(content: str) -> list[str] | None:
     return None
 
 
+def _trim_trailing_blank_lines(row: list[str]) -> list[str]:
+    """记录末尾的空行只是记录分隔，不入库；记录内部的空行原样保留。"""
+    row[4] = row[4].rstrip("\n")
+    return row
+
+
 class ContinuationParser:
     """按日期行重组续行，产出 5 列逻辑记录。"""
 
@@ -47,27 +53,28 @@ class ContinuationParser:
         with open(Path(path), "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
                 content = strip_eol(line)
-                if not content:
-                    continue
                 if DATE_RE.match(content):
                     if buffer is not None:
                         if str(buffer[PRODUCT_NO_INDEX]).strip():
                             self.stats.rows += 1
-                            yield tuple(buffer)
+                            yield tuple(_trim_trailing_blank_lines(buffer))
                         else:
                             self.stats.skipped += 1
                     buffer = split_head(content)
                     if buffer is None:
                         self.stats.malformed_heads += 1
                 elif buffer is not None:
+                    # 空续行是话术里的大模块分隔（样例里「一、客户诊断」与
+                    # 「二、挽留策略」之间那行 '\'），必须原样保留成空行：
+                    # 丢掉它，在线侧转 HTML 后两个大模块会挤在一起。
                     buffer[4] += "\n" + content
-                else:
+                elif content:
                     self.stats.orphan_continuations += 1
 
             if buffer is not None:
                 if str(buffer[PRODUCT_NO_INDEX]).strip():
                     self.stats.rows += 1
-                    yield tuple(buffer)
+                    yield tuple(_trim_trailing_blank_lines(buffer))
                 else:
                     self.stats.skipped += 1
 
