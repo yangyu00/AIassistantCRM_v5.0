@@ -1,6 +1,6 @@
 # AIassistantCRM · 项目说明
 
-本文件是全局规格：系统组成、数据流、对外接口、路由、降级、部署与自检。各组件与业务层的详细契约见文末索引；按这些文档可重建代码。
+本文件是全局规格：系统组成、数据流、对外接口、路由、降级、部署与自检。各组件与业务层的详细契约见文末索引。
 
 ## 1. 系统组成与运行进程
 
@@ -58,7 +58,7 @@ main.py ──> log/INFO_*.log、log/ERROR_*.log（在线进程日志写入，�
 - `F09591`（控损）与 `F09633`（诊断·用户场景对应关系）按 `product_no` 分表，默认 128 张；`F09633` 一个号码一行（`SCENE` / `REASON` 分号融合），分表键与在线查询键一致，一次请求只命中一张分表。
 - 写入侧与在线侧各自独立声明库路径、表字段与分表数，代码 / 配置互不引用；唯一交集是磁盘上的 db 文件。改列顺序、分表数或库路径必须同步两侧声明（写入侧 `sftp_avl2db/table_schemas.py`、`avl_specs.py`、`.env`；在线侧 `services/db_config.py`、`services/.env`）。改分表数须重灌对应 AVL 全量数据。
 - 每个 `{AVL}.db` 内另有 `_avl_meta` 批次水位表（写入侧维护、在线侧按同名只读），用于把查询限定在最近 `N` 个 `op_time` 批次；不参与分表与过期清理。
-- 分表且开启 `<AVL>_DROP_BEFORE_INSERT` 的 AVL（`F09633`）走双套表原子切换：暂存套 `{AVL}_stage_{分表号}`、上一套 `{AVL}_old_{分表号}`，在线侧读的当前套仍是 `{AVL}_{分表号}`；stage 套带 `PRIMARY KEY`，用 `INSERT OR REPLACE` 灌入（重复号码由主键收敛），各组 RENAME 与 `_avl_meta` 水位推进在同一个 WAL 事务里提交，导入失败时当前套不动。触发条件由 `sftp_avl2db/profiles.py::build_task()` 判定；磁盘需容纳当前套 + stage 套两份，容量估算见 `sftp_avl2db/sink/sqlite_sink.py` 模块注释。
+- 分表且开启 `<AVL>_DROP_BEFORE_INSERT` 的 AVL（`F09633`）走双套表原子切换：暂存套 `{AVL}_stage_{分表号}`、上一套 `{AVL}_old_{分表号}`，在线侧读的当前套仍是 `{AVL}_{分表号}`；stage 套带 `PRIMARY KEY`，用 `INSERT OR REPLACE` 灌入（重复号码由主键收敛），各组 RENAME 与 `_avl_meta` 水位推进在同一个 WAL 事务里提交，导入失败时当前套不动。触发条件由 `sftp_avl2db/profiles.py::build_task()` 判定；磁盘需容纳当前套 + stage 套两份。
 - 商机、控损、诊断的 AVL 归属与库文件见 [`sftp_avl2db/README.md`](sftp_avl2db/README.md) 与 [`services/README.md`](services/README.md)；平级的卖点话术业务不读任何 AVL 表，只用 `dimensions.db` 里的 `selling_points` 一行。
 
 ## 4. 配置来源
@@ -234,6 +234,7 @@ docker run -d --name crm -p 8989:8989 aiassistantcrm:v5.0 full
 项目根 `.env` 的 `CRM_PORT` 只控制在线服务监听端口，不含任何凭据，首次部署按需改端口即可，不参与上表的凭据替换。
 
 **外部依赖获取口径（属外部依赖）**：上表所列 `SFTP_HOST` / `SFTP_PORT` / `SFTP_USERNAME` / `SFTP_PASSWORD` / `SFTP_REMOTE_PATH` 与 `IOP_TOKEN_HOST` / `IOP_TOKEN_PORT` / `IOP_TOKEN_ID` / `IOP_TOKEN_SECRET` / `IOP_CUSTINFO_HOST` / `IOP_CUSTINFO_PORT` 的获取渠道：<待填写：上游接口人或运维交付渠道>；责任人：<待填写：配置管理员>；缺失行为：SFTP 侧缺任一键启动时 fail-fast，IOP 侧缺文件 / 缺键 / 空值回落 `IOP/config.py::_SPECS` 内置值。
+- 上游标签 ITEMCODE 字典（属外部依赖，见 `services/README.md` 第 6.3 节）：获取渠道 <待填写：上游标签字典 / 接口人>；责任人 <待填写：配置管理员>；缺失行为：维表「标签ID」子集未命中这些 ITEMCODE 时对应硬编码转换不生效，画像按 IOP 原值输出。
 
 ### 10.3 首次上线顺序
 
@@ -326,7 +327,7 @@ python tests/check_iop_offline.py              # IOP 修复离线自检（不打
 ## 12. 文档索引
 
 - [`requirements.txt`](requirements.txt)：运行依赖、版本下限与安装命令
-- [`services/README.md`](services/README.md)：在线业务层分层、五类路由、读取配置、诊断 8 表取数与平级卖点话术模块（输出格式复现上一版）
+- [`services/README.md`](services/README.md)：在线业务层分层、五类路由、读取配置、诊断 8 表取数与平级卖点话术模块
 - [`IOP/README.md`](IOP/README.md)：标签客户端的入口、请求链路、上游契约、配置、token 失效自愈与并发约束，以及「同样查询一次无辅助画像」的排查步骤
 - [`sftp_avl2db/README.md`](sftp_avl2db/README.md)：AVL 注册、表结构、解析写入、清理轮转
 - [`local_excel2db/README.md`](local_excel2db/README.md)：registry 配置、库表结构与导入流程

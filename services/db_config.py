@@ -343,7 +343,7 @@ def _from_env(env_path: Path) -> ReadConfig:
     for avl, key in NUM_TABLES_ENV_KEYS.items():
         if key in v:
             nts[avl] = _positive_int(v[key], key)
-    # 只认三个按业务声明的键，缺键用代码内默认值；其它键一律忽略。
+    # 窗口循环只认三个按业务声明的键，缺键用代码内默认值；其它键不参与窗口计算。
     windows = dict(DEFAULT_FRESHNESS_WINDOW_BY_PROJECT)
     window = DEFAULT_FRESHNESS_WINDOW_DAYS
     for project, key in FRESHNESS_WINDOW_ENV_KEYS.items():

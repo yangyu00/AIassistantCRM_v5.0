@@ -94,7 +94,7 @@
 - **单条** `query()`：`op_time >= 下界` + `ORDER BY op_time DESC LIMIT 1`（窗口内取最新一条）。
 - **多条** `query_many()` / `query_in()`：先按窗口过滤，再在**结果集内**收敛到 `op_time = MAX(op_time)` 的那一批。例：最新批次 21 日、`N=2`（下界 20 日），结果里同时有 20 / 21 日 → 只返回 21 日集合。
 - 下界由 `_cutoff()` 按当前 AVL 的 `project` 取对应业务的 `N` 计算；水位表缺失 / 无行 / 日期格式异常 / 该业务 `N=0` 一律降级为不过滤。`read_config.freshness_window_days_for(project)` 是唯一取数点；`load(freshness_window_days=单值)` 只是离线自检的编程式注入（把全部业务临时设成同一窗口），不是 `.env` 键。
-- `_from_env()` 只遍历 `FRESHNESS_WINDOW_ENV_KEYS` 里的三个业务键，其它键一律忽略；缺键用代码内默认值。
+- `_from_env()` 从同一份 `KEY=VALUE` 读取 `AVL_DB_ROOT` / `DIMENSIONS_DB` / `LOSS_CONTROL_NUM_TABLES` / `F09633_NUM_TABLES`，并只遍历 `FRESHNESS_WINDOW_ENV_KEYS` 里的三个业务键取新鲜度窗口；各键缺键均用代码内默认值。
 - 水位与业务查询在**同一个 sqlite 连接**里读取，每请求不增加额外连接；`_avl_meta` 不进分表布局，也不被 `purge_expired()` 清理。
 - 自检：`python tests/check_avl_freshness.py`。
 
@@ -184,7 +184,7 @@
 | `rewrite.py` | `ProductInfoBySellingPoint`（业务对象）+ `build_selling_point_object(product_id, selling_points, custom_label_info=None, label_name_mapping=None)`（工厂，无行 / 产品名为空返回 `None`） |
 | `__init__.py` | 显式导出语义化类名与两个单点函数 |
 
-**db 字段 → 上一版输出位置**
+**db 字段 → 输出位置**
 
 | db 列（Excel 源列） | 转换后落在哪 |
 |---|---|
