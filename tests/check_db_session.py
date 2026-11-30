@@ -202,10 +202,9 @@ def main():
     check("drop_existing 失败直接抛", raises(lambda: s4.drop_existing()))
 
     _, s5 = sink_for("F09633", "stage_idx", atomic_swap=True)
-    # 未跑 _prepare_stage()，stage 表不存在 → CREATE INDEX 失败
-    check("_build_stage_indexes 失败直接抛",
-          raises(lambda: s5._build_stage_indexes()))
-    check("失败后 stage_indexes 未被写入",
+    # 物理主键自带 product_no 唯一索引，不再额外建索引，也不依赖 stage 表存在
+    check("_build_stage_indexes 不再建索引、直接返回 0",
+          s5._build_stage_indexes() == 0 and
           s5.stats.stage_indexes == 0, s5.stats.stage_indexes)
 
     print("=== 4. 正常路径返回值与关键 stats ===")
@@ -260,8 +259,8 @@ def main():
     finally:
         conn.close()
     check("原子切换写入 12 行", n2 == 12 and s7.stats.rows == 12, str(n2))
-    check("128 张 stage 索引已建且 stats.stage_indexes=128",
-          idx_count == 128 and s7.stats.stage_indexes == 128,
+    check("主键自带唯一索引，不再额外建 stage 索引（idx_F09633*=0）",
+          idx_count == 0 and s7.stats.stage_indexes == 0,
           f"{idx_count}/{s7.stats.stage_indexes}")
     check("切换统计与水位",
           s7.stats.swapped_tables == 128 and meta == ("20261120",)

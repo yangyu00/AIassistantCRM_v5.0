@@ -94,10 +94,11 @@ TABLE_SCHEMAS: Final[Mapping[str, tuple[tuple[str, str], ...]]] = {
         ("op_time", "TEXT"), ("business_type", "VARCHAR(100)"),
         ("reject_reason", "VARCHAR(50)"), ("wl_huashu", "TEXT"),
     ),
+    # F09633：一个 product_no 一行；SCENE / REASON 为分号融合的多值串（TEXT）
     "conf_user_scene": (
         ("op_time", "TEXT"), ("user_id", "VARCHAR(50)"),
-        ("product_no", "VARCHAR(50)"), ("scene", "VARCHAR(50)"),
-        ("reason", "VARCHAR(1000)"),
+        ("product_no", "VARCHAR(50) NOT NULL"),
+        ("scene", "TEXT"), ("reason", "TEXT"),
     ),
     "tagid_tagname": (
         ("op_time", "TEXT"), ("tag_id", "VARCHAR(64)"),
@@ -116,7 +117,8 @@ TABLE_PRIMARY_KEYS: Final[Mapping[str, tuple[str, ...]]] = {
     "scene_qrhuashu": ("scene",),
     "product_yxhuashu": ("business_type", "yx_huashu"),
     "product_wlhuashu": ("business_type", "reject_reason", "wl_huashu"),
-    "conf_user_scene": ("product_no", "scene"),
+    # 一个号码一行：SCENE / REASON 已融合进同一单元格，product_no 即唯一主键
+    "conf_user_scene": ("product_no",),
     # 诊断按话术里的「#标签名&」反查 tag_id（= IOP 的 ITEMCODE），
     # 故 F09635 以标签名为主键，与写入侧声明保持一致。
     "tagid_tagname": ("tag_name",),
@@ -163,6 +165,7 @@ AVL_DB_SPECS: Final[Mapping[str, AvlDbSpec]] = {
                         "product_yxhuashu", ("business_type",), "op_time DESC"),
     "F09632": AvlDbSpec("F09632", "diagnosis", "diagnosis/F09632.db",
                         "product_wlhuashu", ("business_type",), "op_time DESC"),
+    # 约 7000~8000 万行、product_no 唯一；SCENE / REASON 分号融合在一行里
     "F09633": AvlDbSpec("F09633", "diagnosis", "diagnosis/F09633.db",
                         "conf_user_scene", ("product_no",), "op_time DESC",
                         sharded=True, num_tables_env_key="F09633_NUM_TABLES"),

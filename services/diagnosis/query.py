@@ -122,9 +122,11 @@ async def build_diagnosis_record(product_id, telnum, *, custom_label_info=None):
     if not product_scene_rows or not product_scenes:
         return db_empty(AVL_PRODUCT_SCENE)
 
-    # ③ 用户场景 + 痛点诊断（F09633，多行；单元格多值按位置配对）
-    # F09633 千万级行、按 product_no 分 128 张表；这里带的标量 product_no
-    # 既是查询键也是分表键，reader 会精确定位到一张分表，不广播。
+    # ③ 用户场景 + 痛点诊断（F09633，一个 product_no 一行）
+    # F09633 约 7000~8000 万行、按 product_no 分 128 张表且该列唯一；这里带的
+    # 标量 product_no 既是查询键也是分表键，reader 精确定位一张分表、不广播。
+    # 该行的 SCENE / REASON 是分号融合的多值串，由 expand_user_scenes()
+    # 按位置展开成 (scene, reason) 列表。
     user_scene_rows = await reader.query_many(
         AVL_CONF_USER_SCENE, where={"product_no": telnum})
     user_pairs = expand_user_scenes(user_scene_rows)
@@ -132,8 +134,9 @@ async def build_diagnosis_record(product_id, telnum, *, custom_label_info=None):
         return db_empty(AVL_CONF_USER_SCENE)
 
     # ④ 交集：痛点诊断保留全部交集场景的 REASON；交集为空即诊断不适用
-    # 上游全量 AVL 保证 (product_no, scene) 唯一，但写入侧已不做去重：这里
-    # 按首次出现兜底一次，避免上游偶发重复行让【痛点诊断】输出重复文案。
+    # product_no 唯一后写入侧由 PRIMARY KEY 保证一行一号码，不再出现「同
+    # (product_no, scene) 重复行」；这里仍按首次出现兜底去重一次，防止融合
+    # 串里出现重复文案时【痛点诊断】输出重复内容。
     matched_scenes, pain_points = intersect_scenes(user_pairs, product_scenes)
     pain_points = dedup(pain_points)
     if not matched_scenes:

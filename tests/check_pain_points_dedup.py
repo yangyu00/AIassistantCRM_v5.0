@@ -1,10 +1,10 @@
-"""F09633 上游违约兜底自检：诊断主链路 ``pain_points`` 按首次出现去重。
+"""F09633 融合串重复文案兜底自检：诊断主链路 ``pain_points`` 按首次出现去重。
 
 不打任何服务、不连 SFTP / IOP。用内存桩替换 ``diagnosis.query.reader`` 的
 查询，跑真实 ``build_diagnosis_record()``，断言：
 
 1. 正常三条不同 REASON 全部保留（回归「汇总全部交集场景」）；
-2. 上游全量 AVL 偶发重复 ``(product_no, scene)`` 时，两行同文案只输出一条；
+2. 一个 ``product_no`` 一行的融合串里出现重复 ``(scene, reason)`` 时只输出一条；
 3. 去重按首次出现顺序，不误伤不同文案；
 4. 纯逻辑层 ``intersect_scenes()`` 本身仍不去重，去重只发生在主链路。
 
@@ -81,10 +81,9 @@ def run(user_rows):
 
 def main():
     print("=== 1. 正常数据：全部不同 REASON 仍全部召回 ===")
+    # 新契约：一个 product_no 一行，SCENE / REASON 分号融合、按位置配对
     normal = [
-        {"scene": "超套", "reason": "痛点A"},
-        {"scene": "流量不够用", "reason": "痛点B"},
-        {"scene": "超套", "reason": "痛点C"},       # 同场景、不同文案
+        {"scene": "超套;流量不够用;超套", "reason": "痛点A;痛点B;痛点C"},
     ]
     rec = run(normal)
     check("诊断 record 构建成功", rec is not None)
@@ -95,18 +94,16 @@ def main():
           rec["pain_points"] == ["痛点A", "痛点B", "痛点C"],
           str(rec["pain_points"]))
 
-    print("=== 2. 上游违约：同 (product_no, scene) 两行同文案 ===")
+    print("=== 2. 融合串里出现重复 (scene, reason) ===")
     duplicated = [
-        {"scene": "超套", "reason": "痛点X"},
-        {"scene": "超套", "reason": "痛点X"},       # 写入侧不做去重时的形态
-        {"scene": "流量不够用", "reason": "痛点Y"},
+        {"scene": "超套;超套;流量不够用", "reason": "痛点X;痛点X;痛点Y"},
     ]
     rec2 = run(duplicated)
     check("诊断 record 仍构建成功（不报错、不降级）", rec2 is not None)
     check("痛点文案按首次出现去重，不输出重复",
           rec2["pain_points"] == ["痛点X", "痛点Y"],
           str(rec2["pain_points"]))
-    check("user_scenes 仍保留原始召回形态（未改写输入）",
+    check("user_scenes 仍保留融合串展开后的原始形态（未改写输入）",
           rec2["user_scenes"] == ["超套", "超套", "流量不够用"],
           str(rec2["user_scenes"]))
     check("matched_scenes 不受影响",

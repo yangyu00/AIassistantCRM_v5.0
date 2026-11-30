@@ -55,10 +55,10 @@ main.py ──> log/INFO_*.log、log/ERROR_*.log（在线进程日志写入，�
 物理布局约定：
 
 - 固定表名 = `{AVL}`，分表名 = `{AVL}_{分表号}`，分表号 `zlib.crc32(str(product_no).encode("utf-8")) % NUM_TABLES`。
-- `F09591`（控损）与 `F09633`（诊断·用户场景对应关系）按 `product_no` 分表，默认 128 张；`F09633` 是千万级表，分表键与在线查询键一致，一次请求只命中一张分表。
+- `F09591`（控损）与 `F09633`（诊断·用户场景对应关系）按 `product_no` 分表，默认 128 张；`F09633` 一个号码一行（`SCENE` / `REASON` 分号融合），规模稳定在约 7000~8000 万行，分表键与在线查询键一致，一次请求只命中一张分表。
 - 写入侧与在线侧各自独立声明库路径、表字段与分表数，代码 / 配置互不引用；唯一交集是磁盘上的 db 文件。改列顺序、分表数或库路径必须同步两侧声明（写入侧 `sftp_avl2db/table_schemas.py`、`avl_specs.py`、`.env`；在线侧 `services/db_config.py`、`services/.env`）。改分表数须重灌对应 AVL 全量数据。
 - 每个 `{AVL}.db` 内另有 `_avl_meta` 批次水位表（写入侧维护、在线侧按同名只读），用于把查询限定在最近 `N` 个 `op_time` 批次；不参与分表与过期清理。
-- `F09633` 开启 `<AVL>_DROP_BEFORE_INSERT` 且分表时走双套表原子切换：暂存套表名 `F09633_stage_{分表号}`、上一套 `F09633_old_{分表号}`，在线侧读的当前套仍是 `F09633_{分表号}`；stage 套不建物理主键、纯 `INSERT` 灌完后一次性建非唯一 `product_no` 索引（上游全量 AVL 保证 `(product_no, scene)` 唯一，写入侧不做去重；在线侧对 `pain_points` 按首次出现兜底去重），128 组 RENAME 与 `_avl_meta` 水位推进在同一事务提交，导入失败时当前套不动、在线侧继续读上一日全量数据。触发条件由 `sftp_avl2db/profiles.py::build_task()` 判定：分表 + 全量替换时自动传 `atomic_swap=True`（当前只命中 `F09633`）；磁盘需容纳当前套 + stage 套两份；容量估算见 `sftp_avl2db/sink/sqlite_sink.py` 模块注释（属注释层估算，未验证）。
+- `F09633` 开启 `<AVL>_DROP_BEFORE_INSERT` 且分表时走双套表原子切换：暂存套表名 `F09633_stage_{分表号}`、上一套 `F09633_old_{分表号}`，在线侧读的当前套仍是 `F09633_{分表号}`；stage 套带 `PRIMARY KEY (product_no)`，用 `INSERT OR REPLACE` 灌入（由数据库保证号码唯一、重复行收敛），主键自带唯一索引、不再额外建索引，128 组 RENAME 与 `_avl_meta` 水位推进在同一个 WAL 事务里提交（完整可回滚），导入失败时当前套不动、在线侧继续读上一日全量数据。触发条件由 `sftp_avl2db/profiles.py::build_task()` 判定：分表 + 全量替换时自动传 `atomic_swap=True`（当前只命中 `F09633`）；磁盘需容纳当前套 + stage 套两份；容量估算见 `sftp_avl2db/sink/sqlite_sink.py` 模块注释（属注释层估算，未验证）。
 - 商机、控损、诊断的 AVL 归属与库文件见 [`sftp_avl2db/README.md`](sftp_avl2db/README.md) 与 [`services/README.md`](services/README.md)；平级的卖点话术业务不读任何 AVL 表，只用 `dimensions.db` 里的 `selling_points` 一行。
 
 ## 4. 配置来源
@@ -66,20 +66,20 @@ main.py ──> log/INFO_*.log、log/ERROR_*.log（在线进程日志写入，�
 | 作用域 | 唯一来源 | 装配入口 | 缺文件 / 缺键行为 |
 |---|---|---|---|
 | IOP 客户端 | `IOP/.env`（键表见 `IOP/README.md` 第 4 节） | `IOPConfig.load()` | 回落 `config.py` 内置默认值 |
-| SFTP 写入 | `sftp_avl2db/.env`（68 必需键 + 8 个可选 `<AVL>_DROP_BEFORE_INSERT` 覆盖键 + 2 个 `F09633` 临时吞吐配套键） | `load_profiles()` | 缺任一必需键直接 fail-fast |
+| SFTP 写入 | `sftp_avl2db/.env`（68 必需键 + 8 个可选 `<AVL>_DROP_BEFORE_INSERT` 覆盖键） | `load_profiles()` | 缺任一必需键直接 fail-fast |
 | 调用量统计 | `call_stat/.env`（4 键） | `load_config()` | 缺文件告警；缺键静默回落 `config.py` 内置默认值，仅显式写了非法值才告警 |
 | 在线读取 | `services/.env`（7 键） | `db_config.load()` | 回落 `db_config.py` 代码内默认值 |
 | 维表写入 | `local_excel2db/registry.json` | `load_registry()` | 配置损坏退出码 2 |
 | 在线服务 | 项目根 `.env` | `app_config.resolve_port()`（内部调 `load_config()`） | 端口键 `CRM_PORT`，默认 `8989`；`LOG_DIR`、`MARKET_ASSISTANT_URL` 仍是 `main.py` 顶部常量，端口非法时启动 fail-fast |
 
-**根 `.env` 与各包 `.env` 同语法**：只认整行 `#` 注释与 `KEY=VALUE`，不支持引号、行内注释、`${VAR}` 插值；都不读系统环境变量。仓库随附的 `.env` 为实际生效字符串；`.env.example` 是带注释的键模板，其中 `sftp_avl2db/.env.example` 与同目录 `.env` 的 68 个必需键逐键同值，差异只在可选键（`.env` 另含 8 个 `<AVL>_DROP_BEFORE_INSERT` 覆盖键，见第 10.2 节；另有 2 个临时吞吐配套键 `F09633_SYNC_JOURNAL_OFF` / `F09633_STARTUP_FULL_CHECK`，模板都不写（等价 `0`）、当前 `.env` 分别为 `1` / `0`）；改完配置重启对应进程生效（配置对象首次加载后冻结）。
+**根 `.env` 与各包 `.env` 同语法**：只认整行 `#` 注释与 `KEY=VALUE`，不支持引号、行内注释、`${VAR}` 插值；都不读系统环境变量。仓库随附的 `.env` 为实际生效字符串；`.env.example` 是带注释的键模板，其中 `sftp_avl2db/.env.example` 与同目录 `.env` 的 68 个必需键逐键同值，差异只在可选键（`.env` 另含 8 个 `<AVL>_DROP_BEFORE_INSERT` 覆盖键，见第 10.2 节）；`F09633` 的两个临时吞吐配套键已删除，写入连接固定 WAL + NORMAL；改完配置重启对应进程生效（配置对象首次加载后冻结）。
 
 关键键名：
 
 - `IOP/.env`：`IOP_TOKEN_HOST/PORT/ID/SECRET`、`IOP_CUSTINFO_HOST/PORT/VERSION/TYPE`、`IOP_TIMEOUT_TOTAL/CONNECT/SOCK_READ`、`IOP_RETRY_MAX_ATTEMPTS/BACKOFF_BASE/BACKOFF_FACTOR/BACKOFF_MAX/COOLDOWN`、`IOP_LIFETIME_DEFAULT_EXPIRES_IN/REFRESH_BUFFER/MIN_LIFETIME/MAX_EXPIRES_IN`、`IOP_LABELS_RETRY_ENABLED/MAX_ATTEMPTS/CODES/KEYWORDS`（标签查询遇「系统繁忙」等瞬时故障时，在一次业务调用内有限次重试，退避复用 `IOP_RETRY_BACKOFF_*`）。
 - `services/.env`：`AVL_DB_ROOT`、`DIMENSIONS_DB`、`LOSS_CONTROL_NUM_TABLES`、`F09633_NUM_TABLES`，以及按业务分别配置的新鲜度窗口 `OPPORTUNITY_RECALL_FRESHNESS_WINDOW_DAYS`（默认 `2`）、`LOSS_CONTROL_FRESHNESS_WINDOW_DAYS`（默认 `2`）、`DIAGNOSIS_FRESHNESS_WINDOW_DAYS`（默认 `0`，关闭过滤）。
 - `call_stat/.env`：`CALL_STAT_FLUSH_THRESHOLD`（默认 100）、`CALL_STAT_QUERY_PATH`（默认 `/api/callStat`）、`CALL_STAT_DB_FILENAME`（默认 `call_sum.db`）、`CALL_STAT_EXPORT_DIRNAME`（默认 `export`）。
-- `sftp_avl2db/.env`：SFTP 公共 5 项 + 全局模式开关 `AVL_DROP_BEFORE_INSERT`（`0` 关闭 / `1` 开启；开启后写入最新 AVL 前按 AVL 重建目标表，其中分表且开启的 `F09633` 走双套表原子切换而非 DROP，见第 3 节；可用 `<AVL>_DROP_BEFORE_INSERT` 覆盖）+ 每个 AVL 的 `<AVL>_BATCH_SIZE / _DATA_EXPIRE_DAYS / _LOCAL_FILE_EXPIRE_DAYS / _POLL_INTERVAL_SECONDS / _PURGE_CYCLE_DAYS`，分表 AVL 另加 `<AVL>_NUM_TABLES`；无项目级键。诊断 8 张表的 `_DATA_EXPIRE_DAYS` 统一为 `365`，商机 / 控损仍为 `3`。另有**可选**的 per-AVL 临时吞吐键 `<AVL>_SYNC_JOURNAL_OFF`（缺省 `0`；`1` = 仅该 AVL 的写入连接改用 `PRAGMA journal_mode=OFF` + `PRAGMA synchronous=OFF`，关闭回滚日志与 fsync），以及配套的 `<AVL>_STARTUP_FULL_CHECK`（缺省 `0`；`1` = 启动自检追加 `PRAGMA quick_check` 全库页校验，8 亿行耗时小时级，仅建议非导入窗口人工体检）。当前仅为 `F09633` 的「约 8 亿条 / 8 小时」全量导入临时置 `SYNC_JOURNAL_OFF=1`，其余 11 个 AVL 不受影响；导入完成后必须改回 `0` 并重启 F09633 写入进程恢复 WAL + NORMAL。因关闭日志带来的全库损坏风险，进程启动时会做库健康检查、判定损坏则**直接删除损坏库（不保留副本）**重建空库并清空 `.fetched` 清单强制重灌（**兜底不等于修复，旧数据会丢，导入前必须另行备份**）；风险清单、检查覆盖范围与恢复步骤见 `sftp_avl2db/README.md` 第 5 节。
+- `sftp_avl2db/.env`：SFTP 公共 5 项 + 全局模式开关 `AVL_DROP_BEFORE_INSERT`（`0` 关闭 / `1` 开启；开启后写入最新 AVL 前按 AVL 重建目标表，其中分表且开启的 `F09633` 走双套表原子切换而非 DROP，见第 3 节；可用 `<AVL>_DROP_BEFORE_INSERT` 覆盖）+ 每个 AVL 的 `<AVL>_BATCH_SIZE / _DATA_EXPIRE_DAYS / _LOCAL_FILE_EXPIRE_DAYS / _POLL_INTERVAL_SECONDS / _PURGE_CYCLE_DAYS`，分表 AVL 另加 `<AVL>_NUM_TABLES`；无项目级键。诊断 8 张表的 `_DATA_EXPIRE_DAYS` 统一为 `365`，商机 / 控损仍为 `3`。所有 AVL 的写入连接固定 `WAL + synchronous=NORMAL`：历史上为 `F09633`「约 8 亿条 / 8 小时」临时启用过 `journal_mode=OFF + synchronous=OFF` 与「崩溃即删库重建」兜底，上游收敛为「一个 `product_no` 一行、`SCENE`/`REASON` 分号融合」后规模稳定在 7000~8000 万行，两个临时键与删库兜底已移除，原子切换事务在 WAL 下完整可回滚；详见 `sftp_avl2db/README.md` 第 5 节。
 
 **在线服务端口**：唯一来源是**项目根 `.env`** 的 `CRM_PORT`（默认 `8989`），由 `app_config.resolve_port()`（内部调 `load_config()`）解析。`main.py` 的 `FASTAPI_CONFIG["port"]` 与 `start_project.sh` 打印的地址都取这一份值，改端口只改这一行、重启进程即生效，不必改代码；与其它包的 `.env` 一样，不读系统环境变量。
 
@@ -221,7 +221,7 @@ docker run -d --name crm -p 8989:8989 aiassistantcrm:v5.0 full
 
 ### 10.2 凭据替换（首次部署必做）
 
-仓库随附的项目根、`IOP/`、`services/`、`call_stat/` 四对 `.env` 与 `.env.example` 逐键同值；`sftp_avl2db/` 一对只差键集合：`.env` 比 `.env.example` 多 10 个可选键（8 个 `<AVL>_DROP_BEFORE_INSERT` 覆盖键，诊断 8 张表均为 `1`；另有 `F09633_SYNC_JOURNAL_OFF` / `F09633_STARTUP_FULL_CHECK` 两个临时吞吐配套键），68 个必需键逐键同值（其中 `F09591_BATCH_SIZE` 与 `F09633_BATCH_SIZE` 均为 `100000`）。`IOP/config.py::_SPECS` 里还内置了一份实际生效的 token 端点地址与凭据。因此直接 `cp .env.example .env` 会原样带入仓库里的明文串，必须逐项替换：
+仓库随附的项目根、`IOP/`、`services/`、`call_stat/` 四对 `.env` 与 `.env.example` 逐键同值；`sftp_avl2db/` 一对只差键集合：`.env` 比 `.env.example` 多 8 个可选键（`<AVL>_DROP_BEFORE_INSERT` 覆盖键，诊断 8 张表均为 `1`），68 个必需键逐键同值（其中 `F09591_BATCH_SIZE` 与 `F09633_BATCH_SIZE` 均为 `100000`）。`F09633` 的两个临时吞吐配套键已删除。`IOP/config.py::_SPECS` 里还内置了一份实际生效的 token 端点地址与凭据。因此直接 `cp .env.example .env` 会原样带入仓库里的明文串，必须逐项替换：
 
 | 文件 | 要替换的键 |
 |---|---|
@@ -317,7 +317,7 @@ python tests/check_iop_token_raw.py            # 抓 token 端点原始响应，
 python tests/check_iop_offline.py              # IOP 修复离线自检（不打真实上级）
 ```
 
-`check_diagnosis_offline.py` 真正断言的是：`F09633` 建满 128 张分表、号码不串表、按 `telnum` 精确定位且缺 `product_no` 时降级 `[]`；写入侧 / 在线侧分表口径一致；维表「标签ID」拆分与库缺失降级；商机画像端到端来自维表 → IOP；诊断 7 表关联与六段话术、诊断不适用返回 `None`；平级卖点话术模块（**把上一版 `ProductInfoRewrite.output_script` 的逐字符期望固化成 `EXPECTED_LEGACY_OUTPUT`**，离线与在线两处断言相等；另用 `tests/legacy_output_reference.py` 直译上一版四个历史文件，对「有 IOP 返回 + `label_name_mapping` + 标签专属话术命中」的完整输出做 golden 逐字符比对；`tests/check_legacy_output_parity.py` 再用真实 `dimensions.db` 全量（当前 1361 个 product_id × 多组 IOP 返回 = 5121 次输出）做独立 oracle 对照，含辅助画像 896 次、不一致 0；切入 / 卖点 / 挽留的蓝 / 红 span 与加粗标题、段间 `\n`、「匹配结果2」为空不输出切入挽留、按标签选话术可选路径、降级边界与 `#标签名&` 原样保留）；业务库未就绪时商机 / 控损按空记录出话术；五类路由输出与 `code` 按对象类型判定；商机回捞与诊断链路共用请求级 IOP 标签（整请求最多 1 次）、`F09635` 按 `tag_name` 反查并把诊断三类话术里的 `#标签名&` 换成 `ITEMVALUE`（含降级保留）。
+`check_diagnosis_offline.py` 真正断言的是：`F09633` 建满 128 张分表、`product_no` 唯一、`SCENE`/`REASON` 分号融合按位置展开、号码不串表、按 `telnum` 精确定位且缺 `product_no` 时降级 `[]`；写入侧 / 在线侧分表口径一致；维表「标签ID」拆分与库缺失降级；商机画像端到端来自维表 → IOP；诊断 7 表关联与六段话术、诊断不适用返回 `None`；平级卖点话术模块（**把上一版 `ProductInfoRewrite.output_script` 的逐字符期望固化成 `EXPECTED_LEGACY_OUTPUT`**，离线与在线两处断言相等；另用 `tests/legacy_output_reference.py` 直译上一版四个历史文件，对「有 IOP 返回 + `label_name_mapping` + 标签专属话术命中」的完整输出做 golden 逐字符比对；`tests/check_legacy_output_parity.py` 再用真实 `dimensions.db` 全量（当前 1361 个 product_id × 多组 IOP 返回 = 5121 次输出）做独立 oracle 对照，含辅助画像 896 次、不一致 0；切入 / 卖点 / 挽留的蓝 / 红 span 与加粗标题、段间 `\n`、「匹配结果2」为空不输出切入挽留、按标签选话术可选路径、降级边界与 `#标签名&` 原样保留）；业务库未就绪时商机 / 控损按空记录出话术；五类路由输出与 `code` 按对象类型判定；商机回捞与诊断链路共用请求级 IOP 标签（整请求最多 1 次）、`F09635` 按 `tag_name` 反查并把诊断三类话术里的 `#标签名&` 换成 `ITEMVALUE`（含降级保留）。
 
 以下三条**不在任何自检脚本的断言里**，只由代码结构保证、需人工或另行验证，不要把它们算进 `ALL PASS`：`app.router.on_startup` 为空（lifespan 注册）、每请求只读 2 次 `dimensions.db`（`selling_points` + `label_name_mapping`）、请求间标签 / 画像隔离。调用量阈值落库、重启恢复、shutdown `flush()` 不丢尾部增量则由 `python -m call_stat --self-check` 独立断言，输出 `SELF-CHECK OK`。
 

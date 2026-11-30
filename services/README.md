@@ -105,7 +105,7 @@
 | `F09591` | 控损 | `product_no` | `product_no`（手机号） | `LOSS_CONTROL_NUM_TABLES`（默认 128） |
 | `F09633` | 诊断·用户场景对应关系 | `product_no` | `product_no`（`telnum`） | `F09633_NUM_TABLES`（默认 128） |
 
-`F09633` 是诊断 8 表里唯一含手机号的表，千万级行；分表键与 `build_diagnosis_record()` 的 `where={"product_no": telnum}` 一致，一次请求只命中一张分表。写入侧按同一口径落库。
+`F09633` 是诊断 8 表里唯一含手机号的表，一个 `product_no` 一行（`SCENE` / `REASON` 分号融合、按位置一一对应），规模稳定在约 7000~8000 万行；分表键与 `build_diagnosis_record()` 的 `where={"product_no": telnum}` 一致，一次请求只命中一张分表，且该号码只有一行。写入侧按同一口径落库。
 
 商机回捞 12 列 / 控损 5 列的完整列名、类型、主键与解析消费字段见 [`sftp_avl2db/README.md` 第 7 节](../sftp_avl2db/README.md)；本层 `db_config.TABLE_SCHEMAS` 与写入侧 `table_schemas.TABLE_SCHEMAS` 逐列同序，改列顺序时两侧必须同步。
 
@@ -138,7 +138,7 @@
 
 ### 6.1 诊断（`services/diagnosis/`）：只认 8 张表
 
-8 个 AVL（`F09627`～`F09633` / `F09635`）在 `db_config.AVL_DB_SPECS` 里各有一份在线侧声明；主链路用其中 7 张表关联取话术，第 8 张 `F09635`（标签ID-标签名，主键 `tag_name`）按需按标签名反查 `tag_id`（= IOP 的 `ITEMCODE`），配合请求级 IOP 标签替换话术里的 `#标签名&`。`F09633` 是唯一带 `product_no` 的表，按手机号分 128 张表。
+8 个 AVL（`F09627`～`F09633` / `F09635`）在 `db_config.AVL_DB_SPECS` 里各有一份在线侧声明；主链路用其中 7 张表关联取话术，第 8 张 `F09635`（标签ID-标签名，主键 `tag_name`）按需按标签名反查 `tag_id`（= IOP 的 `ITEMCODE`），配合请求级 IOP 标签替换话术里的 `#标签名&`。`F09633` 是唯一带 `product_no` 的表，按手机号分 128 张表，且 `product_no` 唯一主键、单行内 `SCENE` / `REASON` 分号融合。
 
 | 文件 | 职责 |
 |---|---|
@@ -153,7 +153,7 @@
 
 1. `F09629` 按 `product_id` 取 `BUSINESS_NAME` / `BUSINESS_TYPE`；`BUSINESS_NAME` 按【】内外拆成资费名称 / 资费摘要。
 2. `F09628` 按 `business_type` 取产品场景集合（多行）。
-3. `F09633` 按 `product_no`（标量，同时是分表键）取用户场景与痛点诊断，单元格多值按位置配对。
+3. `F09633` 按 `product_no`（标量，同时是分表键与唯一主键）取唯一一行，该行的 `SCENE` / `REASON` 是分号融合的多值串，由 `expand_user_scenes()` 按位置展开成 `(scene, reason)` 列表。
 4. 用户场景 ∩ 产品场景，保留全部交集场景的 `REASON` 作为痛点诊断。
 5. 交集场景按 `F09627` 的 RN 排优先级（默认 RN 越小优先级越高），取第一个能取到 `F09630` 切入话术的场景；`ALLOW_ENTRY_SCRIPT_FALLBACK` 开启时允许无 RN 的交集场景按原顺序补位。
 6. `F09631` 按 `business_type` 取营销话术（多行，去重）。
@@ -241,7 +241,7 @@
 - `split_fee_name(text)`：`strip()` 后无括号 → `("", 全文)`；有括号 → 名称取 `group(1) or group(2)`，摘要为**用该正则删掉全部括号**后的剩余文本再 `strip()`。样例 `【五大重点客群】不限量客户10元享40G阈值扩容` → `("五大重点客群", "不限量客户10元享40G阈值扩容")`。
 - `split_multi()` → 去空白、去空项；`pairs_by_position()` 用 `zip_longest(..., fillvalue="")` 按相同下标配对。
 - `dedup()` 按首次出现顺序去重、跳过空值；`extract_scripts(rows, column)` 取列、`strip()` 后 `dedup`。
-- `expand_user_scenes(rows)`：只收 `scene` 非空的 `(scene, reason)`；`intersect_scenes()` 保留交集首次出现顺序，同一场景可贡献多条非空 `REASON` 作为痛点诊断。主链路 `query.py` 在拿到 `pain_points` 后再过一次 `dedup()`：上游全量 AVL 保证 `(product_no, scene)` 唯一，这一步是上游偶发重复行的兜底，按首次出现去重、不误伤不同文案。
+- `expand_user_scenes(rows)`：用 `USER_SCENE_SPLIT_RE`（分号 `;` / 全角 `；`，兼容竖线 / 换行）把每行的 `SCENE` / `REASON` 融合串按位置展开成 `(scene, reason)`；新契约下一个 `product_no` 只有一行，仍兼容历史多行 / 竖线形态。只收 `scene` 非空的配对；`intersect_scenes()` 保留交集首次出现顺序，同一场景可贡献多条非空 `REASON` 作为痛点诊断。主链路 `query.py` 在拿到 `pain_points` 后再过一次 `dedup()`，兜底融合串里偶然重复的文案，按首次出现去重、不误伤不同文案。话术维表 `F09631` / `F09632` 仍只按 `MULTI_VALUE_SPLIT_RE`（竖线 / 换行）拆分，不被分号误拆。
 - `order_scenes_by_priority(scenes, rank_rows)`：`rn` 只能 `int()` 成功才入 ranks；排序键有 RN 为 `(0, rn, index)`、无 RN 为 `(1, 0, index)`；`allow_fallback=False` 时才过滤掉无 RN 场景。返回 `(ordered, ranked_set)`。
 - `expand_retain_pairs(rows)`：按位置配对后**只收 `huashu` 非空**的 `(拒绝原因, 挽留话术)`。
 - `pick_retain_pair(retain_pairs, *, rng=None)`：`retain_pairs` 空 → `None`；否则随机返回一条 `(拒绝原因, 挽留话术)`，按「条」抽取、不拆开配对；`rng` 可注入 `random.Random(seed)` 复现，缺省走全局 `random`。
@@ -255,7 +255,7 @@
 |---|---|---|
 | 1 | `query_many(F09629, where={"product_id": product_id}, limit=1)` | `db_empty:F09629` |
 | 2 | `query_many(F09628, where={"business_type": business_type})` → `dedup(scene)` | `db_empty:F09628` |
-| 3 | `query_many(F09633, where={"product_no": telnum})` → `expand_user_scenes` | `db_empty:F09633` |
+| 3 | `query_many(F09633, where={"product_no": telnum})` → 唯一一行 → `expand_user_scenes`（分号融合按位置展开） | `db_empty:F09633` |
 | 4 | `intersect_scenes(user_pairs, product_scenes)` → `dedup(pain_points)` | 交集为空 → `empty_intersection`；痛点文案按首次出现去重 |
 | 5 | `query_in(F09627, "scene", matched_scenes)` → `order_scenes_by_priority` → `query_in(F09630, "scene", ordered_scenes)`；`qr_map` 只收 `qr_huashu` 非空；`top_scene` 取 `ordered_scenes` 里第一个能查到话术的场景，`top_scene_source` ∈ `rank` / `fallback` / `none` | 任一查询结果为空 → `db_empty:F09627` / `db_empty:F09630` |
 | 6 | `query_many(F09631, where={"business_type": business_type})` → `extract_scripts` | `db_empty:F09631` |
@@ -397,7 +397,7 @@ python tests/check_diagnosis_offline.py      # 零第三方依赖主体，不连
 python -m call_stat --self-check            # 调用量统计组件自检
 ```
 
-`check_diagnosis_offline.py` 用 8 个样例 AVL 建临时库并补一组业务键自洽数据；其中卖点话术部分把上一版 `ProductInfoRewrite.output_script` 的逐字符期望固化成 `EXPECTED_LEGACY_OUTPUT`（无 IOP 时），离线自检与在线路由两处都断言相等；另用独立的 `tests/legacy_output_reference.py` 直译上一版四个历史文件，对「有 IOP 返回 + `label_name_mapping` + 标签专属话术命中」的完整输出做 golden 逐字符比对；`tests/check_legacy_output_parity.py` 把同一 oracle 跑在真实 `dimensions.db` 全量（1361 个 product_id × 多组 IOP 返回 = 5121 次输出）上，逐字符不一致 0。断言：注册 / 解析 / 入库、单一 flat 解析器、`F09633` 分表（128 张表、号码不串表、按 telnum 精确定位、缺 `product_no` 降级 `[]`、两侧分表口径一致）、卖点维表 → 商机标签 ID（按 `db_config` 声明建临时 `dimensions.db`、换行 / 竖线拆分、库缺失降级）、**卖点话术格式复现**（`cut_in_str2tuple` / `build_selling_point` / `strong_sections` 逐字符断言、`EXPECTED_LEGACY_OUTPUT` 端到端相等、出口 `\n` → `<br>` 且不再含真实换行、「匹配结果2」为空不输出切入挽留、按标签选话术可选路径、无该行或产品名为空返回 `None`、`#标签名&` 原样保留）、多行查询、诊断 7 表关联与六段话术、诊断不适用 → 平级卖点话术对象、业务库未就绪时商机 / 控损按空记录出话术、商机 / 诊断共用请求级 IOP 标签（整请求 1 次）、`F09635` 主键 `tag_name` 与三类话术 `#标签名&` → `ITEMVALUE` 替换（含降级保留）、在线侧 `code=0` 且与上一版输出逐字符一致，结论 `ALL PASS`。
+`check_diagnosis_offline.py` 用 8 个样例 AVL 建临时库并补一组业务键自洽数据；其中卖点话术部分把上一版 `ProductInfoRewrite.output_script` 的逐字符期望固化成 `EXPECTED_LEGACY_OUTPUT`（无 IOP 时），离线自检与在线路由两处都断言相等；另用独立的 `tests/legacy_output_reference.py` 直译上一版四个历史文件，对「有 IOP 返回 + `label_name_mapping` + 标签专属话术命中」的完整输出做 golden 逐字符比对；`tests/check_legacy_output_parity.py` 把同一 oracle 跑在真实 `dimensions.db` 全量（1361 个 product_id × 多组 IOP 返回 = 5121 次输出）上，逐字符不一致 0。断言：注册 / 解析 / 入库、单一 flat 解析器、`F09633` 分表（128 张表、`product_no` 唯一、分号融合按位置展开、号码不串表、按 telnum 精确定位、缺 `product_no` 降级 `[]`、两侧分表口径一致）、卖点维表 → 商机标签 ID（按 `db_config` 声明建临时 `dimensions.db`、换行 / 竖线拆分、库缺失降级）、**卖点话术格式复现**（`cut_in_str2tuple` / `build_selling_point` / `strong_sections` 逐字符断言、`EXPECTED_LEGACY_OUTPUT` 端到端相等、出口 `\n` → `<br>` 且不再含真实换行、「匹配结果2」为空不输出切入挽留、按标签选话术可选路径、无该行或产品名为空返回 `None`、`#标签名&` 原样保留）、多行查询、诊断 7 表关联与六段话术、诊断不适用 → 平级卖点话术对象、业务库未就绪时商机 / 控损按空记录出话术、商机 / 诊断共用请求级 IOP 标签（整请求 1 次）、`F09635` 主键 `tag_name` 与三类话术 `#标签名&` → `ITEMVALUE` 替换（含降级保留）、在线侧 `code=0` 且与上一版输出逐字符一致，结论 `ALL PASS`。
 
 脚本里写入侧配置（`load_profiles(runtime_dir=TMP)`）与在线侧配置（`db_config.load(avl_db_root=TMP/sqlite_db, ...)`）各自独立装配，共同指向同一批临时 db 文件；临时 `sftp_avl2db/.env` 只服务写入侧，结束后删除；维表库用临时路径注入，不写包内 `runtime/`。
 

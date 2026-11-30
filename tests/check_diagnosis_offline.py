@@ -172,7 +172,7 @@ def main():
           old_p.column_count == 12 and old_p.primary_key_indexes == (2,),
           f'{type(old_p).__name__} cols={old_p.column_count} pk={old_p.primary_key_indexes}')
     for avl, expect in [("F09627", (1,)), ("F09628", (1, 2)),
-                        ("F09629", (2,)), ("F09633", (2, 3)),
+                        ("F09629", (2,)), ("F09633", (2,)),
                         ("F09635", (2,))]:
         p = build_parser(write_profiles[avl])
         check(f"{avl} 主键下标按注册换算", p.primary_key_indexes == expect,
@@ -193,7 +193,7 @@ def main():
         SAMPLES / "F0955420261110000000.AVL"))
     check("商机末列原样保留文本", old_first[-1] == "3", repr(old_first[-1]))
 
-    print("=== 1c. F09633 分表（千万级用户场景表）===")
+    print("=== 1c. F09633 分表（product_no 唯一、约 7000~8000 万行）===")
     conf33 = write_profiles["F09633"]
     n33 = conf33.num_tables
     check("F09633 声明为分表（写入侧 / 在线侧各自声明）",
@@ -657,8 +657,12 @@ def main():
         # 有产品映射，但该号码的用户场景与产品场景无交集 → 5b 验证兜底
         ("2026-11-20", BT, NO_INTERSECT_PID, "【交集空套餐】交集空摘要"),
     ])
+    # 新契约：一个 product_no 一行，SCENE / REASON 用分号融合、按位置配对。
+    # append_rows 走 upsert，会原地覆盖样例里 TEL 的那一行；第三个「超套」
+    # 带不同文案，用于验证「汇总全部交集场景的痛点」仍为 3 条。
     append_rows("F09633", [
-        ("2026-11-20", "U_TEST", TEL, "超套|流量使用不断增长", "痛点A|痛点B"),
+        ("2026-11-20", "U_TEST", TEL,
+         "超套;流量使用不断增长;超套", "痛点A;痛点B;痛点C"),
         ("2026-11-20", "U_NO", TEL_NO_INTERSECT, "完全不相关场景", "痛点X"),
     ])
     append_rows("F09627", [
@@ -697,6 +701,14 @@ def main():
     check("多值按位置配对（不等长补空）",
           logic.pairs_by_position("a|b|c", "x|y") ==
           [("a", "x"), ("b", "y"), ("c", "")])
+    check("F09633 分号融合值按位置展开（含全角分号 / 竖线兼容）",
+          logic.expand_user_scenes([
+              {"scene": "超套;低套内流量；无宽带", "reason": "痛点A;痛点B;痛点C"}])
+          == [("超套", "痛点A"), ("低套内流量", "痛点B"),
+              ("无宽带", "痛点C")])
+    check("F09632 话术里的分号不被误拆",
+          logic.pairs_by_position("价格贵;流量够用", "挽留A;挽留B") ==
+          [("价格贵;流量够用", "挽留A;挽留B")])
     import random                                        # noqa: E402
     check("pick_retain_pair 空召回 → None",
           logic.pick_retain_pair([]) is None and

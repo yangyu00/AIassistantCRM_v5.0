@@ -16,7 +16,7 @@
 | `F0963020261120000000.AVL` | `sftp_avl2db` | `SCENE_QRHUASHU` 样例，10 行 |
 | `F0963120261120000000.AVL` | `sftp_avl2db` | `PRODUCT_YXHUASHU` 样例，10 行 |
 | `F0963220261120000000.AVL` | `sftp_avl2db` | `PRODUCT_WLHUASHU` 样例，10 行，含拒绝原因维度 |
-| `F0963320261120000000.AVL` | `sftp_avl2db` | `CONF_USER_SCENE` 样例，10 行，含痛点诊断文本；该 AVL 按 `product_no` 分 128 张表，样例行会分散到不同 `F09633_{i}` |
+| `F0963320261120000000.AVL` | `sftp_avl2db` | `CONF_USER_SCENE` 样例，10 行（`product_no` 唯一），`SCENE` / `REASON` 按分号融合、按位置一一对应；该 AVL 按 `product_no` 分 128 张表，样例行会分散到不同 `F09633_{i}`。第 10 行是「8 场景 / 8 痛点」的完整融合形态，见第 5 节 |
 | `F0963520261120000000.AVL` | `sftp_avl2db` | `TAGID_TAGNAME` 样例，10 行（表主键 = `tag_name`，供诊断按标签名反查 `tag_id`） |
 | `iop_labels_query_raw_response.json` | `IOP` | 标签查询接口的原始响应样例：`res_code` / `res_desc` / `result.BUSIINFO[]`，每项含 `ITEMCODE` / `ITEMNAME` / `ITEMVALUE` |
 | `卖点维表.xlsx` | `local_excel2db` | `selling_points` 表的格式样例（业务 ID 表头 → 库列 `product_id`、话术、标签 ID、`标签0…标签27` 等） |
@@ -43,6 +43,16 @@ python -m sftp_avl2db --task F09591 --date 20261110 \
 
 `F09630` / `F09631` / `F09632` 的话术样例里含 `#客运个性化运营标签34&`、`#客运个性化运营标签82&`、`#互联网融合标签94&` 这类占位符：在线诊断链路按标签名查 `F09635` 拿 `tag_id`（= `ITEMCODE`），再用 IOP 返回的 `ITEMVALUE` 替换；平级的卖点话术模块不做这类替换。样例里的标签名与 `F09635` / JSON 样例均为脱敏数据、不相互对应，仅供格式对照。
 
+**F09633 新格式**（见第 5 节）
+
+```bash
+python -m sftp_avl2db --task F09633 --date 20261120 \
+  --local-dir io_samples --runtime-dir /tmp/replay
+```
+
+写入侧按 `product_no` 唯一主键落库，在线侧 `expand_user_scenes()` 把
+`SCENE` / `REASON` 的分号融合串按位置展开成 `(scene, reason)` 列表。
+
 **维表 Excel**（只吃两个 `.xlsx`，且见下节）
 
 `local_excel2db` 按包内 `registry.json` 的 `source`（纯文件名）从项目根 `excels/` 轮询 xlsx、抽列写入 `local_excel2db/runtime/sqlite_db/dimensions.db`；在线侧经 `services/dimensions.py` 每请求两次 `mode=ro` 只读连接（`selling_points` 按全部 `productId` 批量查一次、`label_name_mapping` 全表读一次），按 `product_id` 取 `selling_points.label_id`（Excel「标签ID」）拼商机辅助画像；诊断 8 表不适用时，由平级的卖点话术模块把该行的产品名称 /「生成话术」/「兜底话术」/「匹配结果2」/「标签N」原文转换成上一版 `ProductInfoRewrite` 的输出格式。
@@ -68,3 +78,31 @@ python -m local_excel2db --once
 AVL 样例里含手机号、通话总结、拒绝原因等话术文本，JSON 样例里含 `ITEMVALUE`，两张 xlsx 含产品名与话术——都是脱敏后的样例数据，不代表真实业务内容。往这里补新样例前先确认无真实客户信息；生产数据一律走 `sftp_avl2db/runtime/`、`local_excel2db/runtime/`、`excels/` 等运行时目录，项目 `.gitignore` 已忽略 `*.db`、`*.log`、各包 `runtime/` 等产物。
 
 `tests/` 里的在线冒烟脚本打的是运行中的服务；离线自检脚本不打服务，其中 `check_diagnosis_offline.py` 与 `check_avl_freshness.py` 会读取本目录的 `*.AVL` 样例。
+
+## 5. F09633 的 `CONF_USER_SCENE` 新格式（一个号码一行）
+
+上游把过去「一个 `product_no` 对应多个 `scene`、分散成多行」的形态收敛成了
+**`product_no` 唯一的一行**：多个 `SCENE` 用分号 `;` 融合进 `scene` 单元格，
+对应的多条 `REASON` 同样用分号融合进 `reason` 单元格，两列**按位置一一对应**。
+规模因此稳定在约 7000~8000 万行，不再随场景数线性膨胀。
+
+样例第 10 行就是完整形态（号码为脱敏样例，`OP_TIME` 与其余行对齐）：
+
+```
+2026-11-19  5330023770908  15200000745
+SCENE  = 低套内流量;余额与ARPU之比;停机次数;夜间使用流量多;夜间使用流量多宽带;家庭终端使用时长;无宽带;无移动高清
+REASON = 套内流量较少，本月套内流量0G;余额与arpu之比75.67;近半年停机次数2次;夜间流量使用高，夜间流量使用占比达54%;夜间流量使用高，夜间流量使用占比达54%;家人手机使用时间长，家庭成员已有手机使用65月;没有宽带;没有移动高清
+```
+
+8 个 `SCENE` 对 8 个 `REASON`，第 4 / 5 个场景对应同一条痛点文案是上游真实形态，
+按位置配对即可，不做去重。第 1~9 行保留原有号码（含离线自检用的
+`15054675009`），每个号码融合 2~3 个场景，且都含「超套」以便诊断链路复跑。
+
+- 分隔符正式口径为分号（半角 `;` / 全角 `；`）；竖线 `|` / 全角竖线 `｜` /
+  单元格内换行仍兼容，便于过渡期读历史格式。见
+  `services/diagnosis/constants.py::USER_SCENE_SPLIT_RE`。
+- `F09631` / `F09632` 的话术多值仍只按竖线 / 换行拆分，不含分号，避免话术
+  正文里的分号被误拆。
+- 写入侧建表带 `PRIMARY KEY (product_no)`，全量替换走双套表原子切换时用
+  `INSERT OR REPLACE`，由数据库保证号码唯一；在线侧 `reader` 仍按
+  `product_no` 精确定位单张分表。

@@ -12,8 +12,15 @@ AVL_PRODUCT_WLHUASHU = "F09632"    # DIM_MARKET_PRODUCT_WLHUASHU_ONCE 产品-挽
 AVL_CONF_USER_SCENE = "F09633"     # DWD_MARKET_CONF_USER_SCENE_DS 用户场景
 AVL_TAGID_TAGNAME = "F09635"       # TAGID_TAGNAME 标签ID-标签名（第 8 张表）
 
-# 多值分隔符：竖线 / 全角竖线 / 单元格内换行；确定正式分隔符后只改此处。
+# 通用多值分隔符：竖线 / 全角竖线 / 单元格内换行。F09631 / F09632 等话术
+# 维表沿用此口径，刻意不含分号，避免话术正文里的分号被误拆。
 MULTI_VALUE_SPLIT_RE = re.compile(r"[|｜\n]+")
+
+# F09633 专用：上游已把同一号码过去分散的多行收敛成一行，SCENE / REASON
+# 各自用分号（半角 ; / 全角 ；）融合多个值，两列按位置一一对应。
+# 兼容竖线 / 全角竖线 / 单元格内换行，便于过渡期同时读历史格式。
+# 只作用于 F09633 的 expand_user_scenes()，不会污染话术维表的拆分。
+USER_SCENE_SPLIT_RE = re.compile(r"[;；|｜\n]+")
 
 # 用户口径：从 PRODUCT_BUSINESS 按 product_id 取 BUSINESS_NAME，按括号拆：
 # 【】内 → 资费名称，【】外 → 资费摘要。支持对照表里写的 ASCII [] 写法。
