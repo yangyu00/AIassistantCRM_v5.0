@@ -198,7 +198,11 @@ def build_output_script(record, *, omit=(), rng=None):
     record = record or {}
 
     def line(label, value):
-        return f"<strong>【{label}】</strong>{value or EMPTY_TEXT}"
+        text = f"<strong>【{label}】</strong>{value or EMPTY_TEXT}"
+        if label == "资费摘要":
+            # 整段标红：标题与内容都包在红色 span 里（不是只红内容）。
+            return f'<span style="color:red;">{text}</span>'
+        return text
 
     pain_points = record.get("pain_points") or []
     marketing = record.get("marketing_scripts") or []
@@ -209,8 +213,9 @@ def build_output_script(record, *, omit=(), rng=None):
     retain_pair = pick_retain_pair(retain, rng=rng)
     if retain_pair:
         reason, huashu = retain_pair
+        # 拒绝原因不再标蓝：只保留加粗前缀，话术正文原样输出。
         retain_text = (
-            f'<strong><span style="color:blue;">{reason or EMPTY_TEXT}：</span></strong>'
+            f'<strong>{reason or EMPTY_TEXT}：</strong>'
             f'{huashu or EMPTY_TEXT}'
         )
     else:

@@ -11,7 +11,8 @@ from . import endpoints
 from .config import IOPConfig
 from .labels import (
     STATUS_NETWORK_ERROR, STATUS_PARSE_ERROR, STATUS_TOKEN_UNAVAILABLE,
-    parse_custinfo_response_ex,
+    STATUS_OK, STATUS_OK_EMPTY,
+    is_transient_label_failure, parse_custinfo_response_ex,
 )
 from .token import TokenManager
 from .transport import AiohttpTransport, NullLogger, Transport
@@ -159,7 +160,12 @@ class IOPClient:
         """查询标签并返回 ``(labels, status)``；``status`` 见 ``labels.py``。
 
         标签端点明确返回「token 失效」时，invalidate → 重刷一次 → 用新
-        token 重试一次标签查询。
+        token 重试一次标签查询。返回「系统繁忙」等瞬时故障时，在**一次业务
+        调用内**按 ``IOP_LABELS_RETRY_*`` 有限次重试 + 指数退避，尽量让本次
+        请求直接拿到标签，避免诊断话术里的 ``#标签名&`` 因降级而原样保留。
+
+        上层 ``IopLabelProvider`` 仍只调用本方法一次：重试是门面内部的
+        HTTP 请求，不增加请求级 IOP 调用次数，也不跨请求共享标签。
         """
         await self._tokens.ensure_token()
 
@@ -170,10 +176,54 @@ class IOPClient:
                 "IOP token 不可用：刷新后仍无有效 access_token，本次标签查询降级为空标签")
             return {}, STATUS_TOKEN_UNAVAILABLE
 
-        labels, status, auth_failed = await self._query_labels_once(tel)
+        cfg = self._config.labels_retry
+        max_attempts = cfg.max_attempts if cfg.enabled else 1
+        last_labels, last_status = {}, STATUS_TOKEN_UNAVAILABLE
+        auth_recovered = False
+
+        for attempt in range(1, max_attempts + 1):
+            labels, status, retryable, used_auth_recovery = (
+                await self._query_labels_round(
+                    tel, allow_auth_recovery=not auth_recovered))
+            auth_recovered = auth_recovered or used_auth_recovery
+            if status in (STATUS_OK, STATUS_OK_EMPTY) or labels:
+                if attempt > 1:
+                    self._logger.info(
+                        f"IOP 标签查询重试成功 | attempt={attempt}/{max_attempts} | "
+                        f"labels={len(labels)} | reason={status} | "
+                        f"本次请求无需降级为空标签")
+                return labels, status
+
+            last_labels, last_status = labels, status
+            if not retryable or attempt >= max_attempts:
+                break
+            delay = self._config.retry.backoff_seconds(attempt)
+            # 记 ERROR：每次瞬时故障都要能在 ERROR_*.log 里检索到，
+            # 便于区分「上游偶发繁忙」与「稳定降级」。
+            self._logger.error(
+                f"IOP 标签查询瞬时故障重试 | attempt={attempt}/{max_attempts} | "
+                f"reason={status} | backoff={delay:.2f}s | "
+                f"目的：避免本次请求降级为空标签导致 #标签名& 原样保留")
+            await asyncio.sleep(delay)
+
+        if max_attempts > 1:
+            self._logger.error(
+                f"IOP 标签查询未取得标签 | attempts={max_attempts} | "
+                f"reason={last_status} | 本次降级为空标签（不再重试）")
+        return last_labels, last_status
+
+    async def _query_labels_round(
+        self, tel: str, *, allow_auth_recovery: bool = True
+    ) -> tuple[dict, str, bool, bool]:
+        """一轮查询（含 token 失效自愈）。
+
+        返回 ``(labels, status, retryable, used_auth_recovery)``；一次业务调用
+        内 token 自愈最多发生一次，避免多轮标签重试反复刷新同一个 token。
+        """
+        labels, status, auth_failed, retryable = await self._query_labels_once(tel)
 
         cfg = self._config.auth_failure
-        if auth_failed and cfg.retry_enabled:
+        if auth_failed and cfg.retry_enabled and allow_auth_recovery:
             self._logger.error(
                 f"IOP 标签查询疑似 token 失效 | status={status} | "
                 f"将 invalidate + 重刷一次 + 重试一次标签查询")
@@ -182,20 +232,32 @@ class IOPClient:
             await self._tokens.ensure_token(force=True)
             if self._tokens.token_valid():
                 self._logger.info("IOP token 失效自动重刷成功，重试一次标签查询")
-                labels2, status2, _ = await self._query_labels_once(tel)
-                if status2 in ("ok", "ok_empty") or labels2:
-                    return labels2, status2
+                labels2, status2, _, retryable2 = await self._query_labels_once(tel)
+                if status2 in (STATUS_OK, STATUS_OK_EMPTY) or labels2:
+                    return labels2, status2, False, True
                 self._logger.error(
                     f"IOP 重刷后标签查询仍失败 | status={status2} | 本次降级为空标签")
-                return labels2, status2
+                # 仍失败但不涉及认证时，允许外层把瞬时故障再试几次。
+                return labels2, status2, retryable2, True
             self._logger.error(
                 "IOP token 失效自动重刷失败 | 本次标签查询降级为空标签")
-            return {}, STATUS_TOKEN_UNAVAILABLE
+            return {}, STATUS_TOKEN_UNAVAILABLE, False, True
 
-        return labels, status
+        return labels, status, retryable, False
 
-    async def _query_labels_once(self, tel: str) -> tuple[dict, str, bool]:
-        """发一次标签请求，返回 ``(labels, status, auth_failed)``。"""
+    def _retryable(self, status_code, res_data, status, auth_failed=False) -> bool:
+        """按配置判定本次失败是否值得重试，并留下可检索的日志。"""
+        retryable, why = is_transient_label_failure(
+            status_code, res_data, status, self._config.labels_retry,
+            auth_failed=auth_failed)
+        if retryable:
+            self._logger.error(
+                f"IOP 标签查询瞬时故障 | reason={status} | basis={why} | "
+                f"允许有限次重试")
+        return retryable
+
+    async def _query_labels_once(self, tel: str) -> tuple[dict, str, bool, bool]:
+        """发一次标签请求，返回 ``(labels, status, auth_failed, retryable)``。"""
         # 请求形状（URL / headers / body）由 endpoints.custinfo_request 统一生成；
         # 上游强制的明文端点、查询串 token 与 gbk 请求头契约见 endpoints.py。
         url, headers, post_data = endpoints.custinfo_request(
@@ -213,7 +275,8 @@ class IOPClient:
                 f"IOP 标签查询网络失败 | error={type(e).__name__}: {e} | "
                 f"cost={cost_ms:.0f}ms | reason={STATUS_NETWORK_ERROR}"
             )
-            return {}, STATUS_NETWORK_ERROR, False
+            return ({}, STATUS_NETWORK_ERROR, False,
+                    self._retryable(None, None, STATUS_NETWORK_ERROR))
 
         status_code = resp.status
         try:
@@ -223,11 +286,13 @@ class IOPClient:
             self._logger.error(
                 f"IOP 标签查询响应解析失败 | status={status_code} | error={e} | "
                 f"reason={STATUS_PARSE_ERROR}")
-            return {}, STATUS_PARSE_ERROR, False
+            return ({}, STATUS_PARSE_ERROR, False,
+                    self._retryable(status_code, None, STATUS_PARSE_ERROR))
 
         cost_ms = (time.perf_counter() - start) * 1000
         labels, status, auth_failed = parse_custinfo_response_ex(
             res_data, status_code=status_code,
             logger=self._logger, cost_ms=cost_ms,
             auth_cfg=self._config.auth_failure)
-        return labels, status, auth_failed
+        return (labels, status, auth_failed,
+                self._retryable(status_code, res_data, status, auth_failed))

@@ -708,9 +708,11 @@ def main():
           logic.pick_retain_pair(demo_pairs, rng=random.Random(7)) in demo_pairs)
     one_script = logic.build_output_script(
         {"retain_pairs": demo_pairs}, rng=random.Random(7))
-    check("build_output_script 挽留段只输出随机一条",
-          one_script.count('style="color:blue;"') == 1 and
-          sum(text in one_script for text in ("h1", "h2", "h3")) == 1,
+    check("build_output_script 挽留段只输出随机一条（拒绝原因不标蓝）",
+          one_script.count('style="color:blue;"') == 0 and
+          sum(text in one_script for text in ("h1", "h2", "h3")) == 1 and
+          sum(f"<strong>{r}：</strong>" in one_script
+              for r in ("r1", "r2", "r3")) == 1,
           one_script)
     check("交集保留全部 REASON",
           logic.intersect_scenes([("s1", "r1"), ("s2", "r2"), ("s3", "r3")],
@@ -927,14 +929,33 @@ def main():
     check("output_script 含实际话术内容（营销话术仍输出全部召回）",
           "营销话术A" in obj.output_script and
           "营销话术B" in obj.output_script)
+    check("【资费摘要】整段标红（标题 + 内容都在红色 span 内）",
+          '<span style="color:red;"><strong>【资费摘要】</strong>'
+          '流量放心用，月费58元</span>' in obj.output_script and
+          obj.output_script.count('style="color:red;"') == 1,
+          obj.output_script[:200])
+    check("诊断输出不再出现蓝色 span",
+          'style="color:blue;"' not in obj.output_script and
+          'style="color: blue;"' not in obj.output_script,
+          obj.output_script[:200])
     retain_lines = [
-        f'<strong><span style="color:blue;">{reason or "无"}：</span></strong>'
+        f'<strong>{reason or "无"}：</strong>'
         f'{huashu or "无"}'
         for reason, huashu in (record or {}).get("retain_pairs", [])]
-    check("挽留话术只随机输出召回中的一条",
+    check("挽留话术只随机输出召回中的一条（原因只加粗、不标蓝）",
           sum(text in obj.output_script for text in retain_lines) == 1 and
-          obj.output_script.count('style="color:blue;"') == 1,
+          obj.output_script.count('style="color:blue;"') == 0,
           obj.output_script)
+    # 空值 / omit 边界：摘要为空仍整段标红（填「无」），omit 时整段不出现。
+    empty_summary = logic.build_output_script({"fee_summary": ""})
+    check("资费摘要为空 → 「无」也整段标红",
+          '<span style="color:red;"><strong>【资费摘要】</strong>无</span>'
+          in empty_summary)
+    check("omit 资费摘要 → 整段不出现、不残留红色 span",
+          "【资费摘要】" not in logic.build_output_script(
+              {"fee_summary": "X"}, omit=("资费摘要",)) and
+          'style="color:red;"' not in logic.build_output_script(
+              {"fee_summary": "X"}, omit=("资费摘要",)))
     print("  --- output_script 预览 ---")
     print("  " + obj.output_script.replace("<br>", "\n  "))
 

@@ -46,6 +46,14 @@ _SPECS = (
      "not valid,认证,令牌,失效,无效,过期,未授权,未登录", None),
     # 判定为 token 失效时，是否 invalidate + 重刷 + 重试一次标签查询。
     ("IOP_AUTH_RETRY_ENABLED", 1, 0),
+    # 标签查询返回「系统繁忙」等瞬时故障时，在一次业务调用内有限次重试。
+    # MAX_ATTEMPTS 是单轮总次数（含首次），退避复用上面 IOP_RETRY_BACKOFF_*。
+    ("IOP_LABELS_RETRY_ENABLED", 1, 0),
+    ("IOP_LABELS_RETRY_MAX_ATTEMPTS", 3, 1),
+    ("IOP_LABELS_RETRY_CODES", "99990060", None),
+    ("IOP_LABELS_RETRY_KEYWORDS",
+     "system is busy,busy,try later,系统繁忙,繁忙,稍后再试,稍后重试,"
+     "系统忙,服务暂时不可用,服务不可用,上游繁忙", None),
     # 后台 token 续期：把刷新移出用户请求的关键路径。
     ("IOP_BACKGROUND_REFRESH_ENABLED", 1, 0),
     ("IOP_BACKGROUND_REFRESH_LEAD", 60.0, 1.0),
@@ -90,7 +98,7 @@ def _resolve(values: dict[str, str]) -> dict[str, object]:
             number = float(default)
         if not math.isfinite(number) or number < minimum:
             number = float(default)
-        if key == "IOP_RETRY_MAX_ATTEMPTS":
+        if key in ("IOP_RETRY_MAX_ATTEMPTS", "IOP_LABELS_RETRY_MAX_ATTEMPTS"):
             number = min(number, MAX_ATTEMPTS_CAP)
         out[key] = int(number) if isinstance(default, int) else number
     return out
@@ -158,6 +166,16 @@ class AuthFailureCfg:
 
 
 @dataclass(frozen=True)
+class LabelsRetryCfg:
+    """标签查询瞬时故障（如上游「系统繁忙」）的重试口径。"""
+
+    enabled: bool
+    max_attempts: int
+    codes: tuple[str, ...]
+    keywords: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class BackgroundRefreshCfg:
     """后台续期与启动预热参数。"""
 
@@ -178,6 +196,7 @@ class IOPConfig:
     lifetime: TokenLifetime
     expires_in_fields: tuple[str, ...]
     auth_failure: AuthFailureCfg
+    labels_retry: LabelsRetryCfg
     background_refresh: BackgroundRefreshCfg
 
     @classmethod
@@ -205,6 +224,13 @@ class IOPConfig:
                 keywords=tuple(k.lower() for k in
                                _csv(v["IOP_AUTH_FAILURE_KEYWORDS"])),
                 retry_enabled=bool(v["IOP_AUTH_RETRY_ENABLED"]),
+            ),
+            labels_retry=LabelsRetryCfg(
+                enabled=bool(v["IOP_LABELS_RETRY_ENABLED"]),
+                max_attempts=v["IOP_LABELS_RETRY_MAX_ATTEMPTS"],
+                codes=_csv(v["IOP_LABELS_RETRY_CODES"]),
+                keywords=tuple(k.lower() for k in
+                               _csv(v["IOP_LABELS_RETRY_KEYWORDS"])),
             ),
             background_refresh=BackgroundRefreshCfg(
                 enabled=bool(v["IOP_BACKGROUND_REFRESH_ENABLED"]),

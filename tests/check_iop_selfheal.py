@@ -133,6 +133,9 @@ async def one_request(label_script, *, retry_enabled=True):
         cfg.auth_failure, retry_enabled=retry_enabled))
     cfg = replace(cfg, retry=replace(cfg.retry, max_attempts=1,
                                      backoff_base=0.0, cooldown=0.0))
+    # 本脚本只验证 token 失效自愈；标签瞬时故障重试由 check_iop_offline.py 覆盖，
+    # 这里显式关闭，避免新增的重试逻辑改动「标签请求次数」的既有基线。
+    cfg = replace(cfg, labels_retry=replace(cfg.labels_retry, enabled=False))
     log, tr = Log(), FakeTransport(label_script)
     client = IOPClient(config=cfg, transport=tr, logger=log)
     old_client = main.iop_client

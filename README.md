@@ -76,7 +76,7 @@ main.py ──> log/INFO_*.log、log/ERROR_*.log（在线进程日志写入，�
 
 关键键名：
 
-- `IOP/.env`：`IOP_TOKEN_HOST/PORT/ID/SECRET`、`IOP_CUSTINFO_HOST/PORT/VERSION/TYPE`、`IOP_TIMEOUT_TOTAL/CONNECT/SOCK_READ`、`IOP_RETRY_MAX_ATTEMPTS/BACKOFF_BASE/BACKOFF_FACTOR/BACKOFF_MAX/COOLDOWN`、`IOP_LIFETIME_DEFAULT_EXPIRES_IN/REFRESH_BUFFER/MIN_LIFETIME/MAX_EXPIRES_IN`。
+- `IOP/.env`：`IOP_TOKEN_HOST/PORT/ID/SECRET`、`IOP_CUSTINFO_HOST/PORT/VERSION/TYPE`、`IOP_TIMEOUT_TOTAL/CONNECT/SOCK_READ`、`IOP_RETRY_MAX_ATTEMPTS/BACKOFF_BASE/BACKOFF_FACTOR/BACKOFF_MAX/COOLDOWN`、`IOP_LIFETIME_DEFAULT_EXPIRES_IN/REFRESH_BUFFER/MIN_LIFETIME/MAX_EXPIRES_IN`、`IOP_LABELS_RETRY_ENABLED/MAX_ATTEMPTS/CODES/KEYWORDS`（标签查询遇「系统繁忙」等瞬时故障时，在一次业务调用内有限次重试，退避复用 `IOP_RETRY_BACKOFF_*`）。
 - `services/.env`：`AVL_DB_ROOT`、`DIMENSIONS_DB`、`LOSS_CONTROL_NUM_TABLES`、`F09633_NUM_TABLES`，以及按业务分别配置的新鲜度窗口 `OPPORTUNITY_RECALL_FRESHNESS_WINDOW_DAYS`（默认 `2`）、`LOSS_CONTROL_FRESHNESS_WINDOW_DAYS`（默认 `2`）、`DIAGNOSIS_FRESHNESS_WINDOW_DAYS`（默认 `0`，关闭过滤）。
 - `call_stat/.env`：`CALL_STAT_FLUSH_THRESHOLD`（默认 100）、`CALL_STAT_QUERY_PATH`（默认 `/api/callStat`）、`CALL_STAT_DB_FILENAME`（默认 `call_sum.db`）、`CALL_STAT_EXPORT_DIRNAME`（默认 `export`）。
 - `sftp_avl2db/.env`：SFTP 公共 5 项 + 全局模式开关 `AVL_DROP_BEFORE_INSERT`（`0` 关闭 / `1` 开启；开启后写入最新 AVL 前按 AVL 重建目标表，其中分表且开启的 `F09633` 走双套表原子切换而非 DROP，见第 3 节；可用 `<AVL>_DROP_BEFORE_INSERT` 覆盖）+ 每个 AVL 的 `<AVL>_BATCH_SIZE / _DATA_EXPIRE_DAYS / _LOCAL_FILE_EXPIRE_DAYS / _POLL_INTERVAL_SECONDS / _PURGE_CYCLE_DAYS`，分表 AVL 另加 `<AVL>_NUM_TABLES`；无项目级键。诊断 8 张表的 `_DATA_EXPIRE_DAYS` 统一为 `365`，商机 / 控损仍为 `3`。另有**可选**的 per-AVL 临时吞吐键 `<AVL>_SYNC_JOURNAL_OFF`（缺省 `0`；`1` = 仅该 AVL 的写入连接改用 `PRAGMA journal_mode=OFF` + `PRAGMA synchronous=OFF`，关闭回滚日志与 fsync），以及配套的 `<AVL>_STARTUP_FULL_CHECK`（缺省 `0`；`1` = 启动自检追加 `PRAGMA quick_check` 全库页校验，8 亿行耗时小时级，仅建议非导入窗口人工体检）。当前仅为 `F09633` 的「约 8 亿条 / 8 小时」全量导入临时置 `SYNC_JOURNAL_OFF=1`，其余 11 个 AVL 不受影响；导入完成后必须改回 `0` 并重启 F09633 写入进程恢复 WAL + NORMAL。因关闭日志带来的全库损坏风险，进程启动时会做库健康检查、判定损坏则**直接删除损坏库（不保留副本）**重建空库并清空 `.fetched` 清单强制重灌（**兜底不等于修复，旧数据会丢，导入前必须另行备份**）；风险清单、检查覆盖范围与恢复步骤见 `sftp_avl2db/README.md` 第 5 节。
@@ -135,7 +135,7 @@ python -c "from app_config import load_config; print(load_config())"   # 查看�
 1. 模块级创建唯一 `IOPClient(logger=my_log)`（注入在线进程文件日志，不注入则 IOP 失败全静默）；FastAPI `lifespan` 的 startup / shutdown 分别 `await iop_client.start()` / `await iop_client.aclose()`。`start()` 会尽力预热 token 并启动后台续期任务，`aclose()` 取消该任务；预热超时不阻塞服务启动。startup 还先调 `call_stat.startup()` 建表并恢复当天已落库基数（打 INFO 日志），shutdown 在 `finally` 里调 `call_stat.flush()` 补齐不足阈值的尾部增量（`uvicorn` 的 SIGTERM 退出路径不经过 `atexit`）。
 2. 请求内创建 `IopLabelProvider`（函数局部变量）：标签属于单个手机号，同请求最多查 1 次 IOP，任何失败降级 `{}`，不跨请求共享。
 3. 循环外读两次 `dimensions.db`（各 1 次 `mode=ro`、无进程级缓存）：`load_selling_points(全部 productId)` 批量 `IN` 查 `selling_points` 得 `{product_id: SellingPointRow}`；`load_label_name_mapping()` 全表读 `label_name_mapping` 得 `{label_id: 营销助手显示名字}`（由「标签转换维表.xlsx」写出）。
-4. 逐个 `productId`：`services.routing.need_labels(id)` 决定是否取标签（商机回捞、诊断链路与卖点话术都查，控损不查；诊断无静态 ID 白名单，除控损外均需标签），再调 `services.build_product_object(id, telnum, custom_label_info=..., selling_points=..., label_name_mapping=...)` 完成路由、取数与对象构造。提供者保证整请求最多查 1 次 IOP。
+4. 逐个 `productId`：`services.routing.need_labels(id)` 决定是否取标签（商机回捞、诊断链路与卖点话术都查，控损不查；诊断无静态 ID 白名单，除控损外均需标签），再调 `services.build_product_object(id, telnum, custom_label_info=..., selling_points=..., label_name_mapping=...)` 完成路由、取数与对象构造。提供者保证整请求最多查 1 次 IOP；IOP 客户端内部对「系统繁忙」等瞬时故障的有限次重试属于这一次调用内部，不增加请求级调用次数、不跨请求共享标签。
 5. 按对象类型组装 `allScripts`；业务库未就绪时商机 / 控损仍按空记录出话术，诊断返回 `None` 后由平级的卖点话术模块接手。
 
 只有商机对象持有 `AuxiliaryPortrait` 组件；控损、诊断、兜底不拼画像。诊断链路用请求级 IOP 标签把三类话术里的 `#标签名&` 换成 `ITEMVALUE`；卖点话术不持有画像组件，但会用维表「标签ID」子集 + IOP 返回 + `label_name_mapping` 算出上一版格式的【辅助画像】字符串，并据此选标签专属话术。诊断做话术原文的占位符替换，卖点话术不做。
@@ -163,7 +163,7 @@ python -c "from app_config import load_config; print(load_config())"   # 查看�
 |---|---|---|
 | 商机回捞 | 四段【通话总结 / 用户需求 / 已推荐政策 / 拒绝原因】HTML | 记录缺失 / 空值填「无」；末尾按需追加【辅助画像】 |
 | 控损 | `strategy_name` 自定义标签转 HTML | 无记录输出「无历史话术记录」；大模块之间保留空行（`<br><br>`），如「一、客户诊断」与「二、挽留策略」 |
-| 诊断 | 六段【资费名称 / 资费摘要 / 痛点诊断 / 切入话术 / 营销话术 / 挽留话术】HTML | 空值填「无」；资费名称 / 摘要取 `F09629.BUSINESS_NAME` 按【】内外拆分（同时支持 ASCII `[]`）；只认 8 张表；**【挽留话术】只从 F09632 召回的「拒绝原因 + 挽留话术」里随机输出一条**（按配对整条抽，不拆开），痛点诊断输出全部召回的 REASON 并按首次出现去重（上游同键重复行的兜底），营销话术仍输出全部召回 |
+| 诊断 | 六段【资费名称 / 资费摘要 / 痛点诊断 / 切入话术 / 营销话术 / 挽留话术】HTML | 空值填「无」；**【资费摘要】整段标红（标题 + 内容）**、**挽留话术的拒绝原因不标蓝（只加粗）**；资费名称 / 摘要取 `F09629.BUSINESS_NAME` 按【】内外拆分（同时支持 ASCII `[]`）；只认 8 张表；**【挽留话术】只从 F09632 召回的「拒绝原因 + 挽留话术」里随机输出一条**（按配对整条抽，不拆开），痛点诊断输出全部召回的 REASON 并按首次出现去重（上游同键重复行的兜底），营销话术仍输出全部召回 |
 | 卖点维表话术 | 四段【辅助画像 / 切入话术 / 卖点 / 挽留话术】，空段整段不出现 | 与诊断平级的独立业务，不读诊断 8 表；**输出格式逐字符复现上一版 `ProductInfoRewrite` 的 HTML 形状，唯一差异是出口把全部换行转成 `<br>`**：段间 / 段内真实换行在 `build_output_script()` 末尾统一转 `<br>`（与商机 / 控损一致，最终不含 `\n`）、`【xxx】` 包 `<strong>`、切入 / 挽留前缀蓝色 span、卖点首段标红 + 标题加粗。db 列 → 段：「产品名称」→ 响应 `productName`；「生成话术」→【卖点】；「兜底话术」→【切入话术】/【挽留话术】；「匹配结果2」为空时仅当「兜底话术」为空且「标签0」非空才回退输出兜底组，否则不输出切入 / 挽留；「标签ID」+ IOP 返回 + `label_name_mapping` →【辅助画像】，IOP 命中「匹配结果2」里的 ID 时改用对应「标签N」话术；不做 `#标签名&` 字段替换 |
 
 - 诊断标签替换：切入 / 营销 / 挽留三段话术里的 `#标签名&`（如 `#客运个性化运营标签34&`）统一替换——按标签名查第 8 张表 `F09635`（主键 `tag_name`）得 `tag_id`，它即 IOP 返回的 `ITEMCODE`，用该 ITEMCODE 对应的 `ITEMVALUE` 替换整个占位符；**只作用于诊断成功 record**。卖点话术模块的原文不存在待替换字段，不收集、不替换、逐字符输出。标签名未登记、`ITEMCODE` 不存在、`ITEMVALUE` 为 `None` 或 IOP 降级 `{}` 时诊断里的占位符原样保留。挽留段的随机选取只发生在输出拼装阶段：`retain_pairs` 仍是全量召回，标签替换对全集生效，被选中的那条一定已完成替换。
@@ -192,7 +192,7 @@ python -c "from app_config import load_config; print(load_config())"   # 查看�
 | 维表中无该 `product_id` 或产品名称为空 | 卖点话术工厂返回 `None`，落 `ProductInfoRaw`（`code: "2"`） |
 | 卖点话术原文为空 /「匹配结果2」为空 | 「匹配结果2」为空时仅当「兜底话术」为空且「标签0」非空才回退「标签0」原文输出兜底组，其余情况切入 / 挽留段整段不出现、只留【卖点】；不填「无」，不回退其它「标签N」 |
 | 卖点维表库缺失 / 列漂移 / 查询异常 | `dimensions` 降级 `{}`，商机辅助画像为空，卖点话术无行可用 → `code: "2"`，其余话术段照常；`label_name_mapping` 表缺失同样降级 `{}`，辅助画像直接用 IOP 原名 |
-| IOP token / 标签超时、连接失败、响应异常、冷却期 | 重试退避后降级 `{}`，不阻塞其它并发请求；商机画像为空，诊断话术里的 `#标签名&` 原样保留；**卖点话术同样受影响**：无【辅助画像】段，且切入 / 挽留话术回落「兜底话术」组。降级原因（status）记进 `log/`，标签端点明确返回 token 失效时自动 invalidate + 重刷 + 重试一次，不再带病跑完整个有效期 |
+| IOP token / 标签超时、连接失败、响应异常、冷却期 | 重试退避后降级 `{}`，不阻塞其它并发请求；商机画像为空，诊断话术里的 `#标签名&` 原样保留；**卖点话术同样受影响**：无【辅助画像】段，且切入 / 挽留话术回落「兜底话术」组。降级原因（status）记进 `log/`，标签端点明确返回 token 失效时自动 invalidate + 重刷 + 重试一次，不再带病跑完整个有效期；标签端点返回「系统繁忙」等瞬时故障（`res_code=99990060` / `System is busy`、HTTP 5xx / 429、网络异常、响应结构异常）时，按 `IOP_LABELS_RETRY_*` 在**同一次业务调用内**有限次重试（默认 3 次含首次、指数退避），成功即正常出标签、全失败才降级 `{}`，`ok_empty` / 确定性业务错误不重试 |
 | 调用量库写入 / 启动读取失败 | 保留 `_PENDING` 下轮重试，或基数按 0 恢复，服务照常启动 |
 | 维表 xlsx 缺失 / 缺必需表头列 | 写入侧告警跳过本表，保留上次成功版本，下轮重试 |
 

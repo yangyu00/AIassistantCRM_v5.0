@@ -13,9 +13,10 @@ from .labels import (
     STATUS_OK, STATUS_OK_EMPTY, STATUS_TOKEN_UNAVAILABLE,
     STATUS_NETWORK_ERROR, STATUS_PARSE_ERROR, STATUS_HTTP_ERROR,
     STATUS_BAD_STRUCTURE, STATUS_BUSINESS_ERROR, STATUS_MISSING_BUSIINFO,
-    is_auth_failure, parse_custinfo_response, parse_custinfo_response_ex,
+    is_auth_failure, is_transient_label_failure,
+    parse_custinfo_response, parse_custinfo_response_ex,
 )
-from .config import AuthFailureCfg, BackgroundRefreshCfg
+from .config import AuthFailureCfg, BackgroundRefreshCfg, LabelsRetryCfg
 from .client import IOPClient
 
 __all__ = [
@@ -37,7 +38,8 @@ __all__ = [
     "TokenState",
     # 纯函数，便于单独验证
     "parse_custinfo_response", "parse_custinfo_response_ex",
-    "is_auth_failure", "AuthFailureCfg", "BackgroundRefreshCfg",
+    "is_auth_failure", "is_transient_label_failure",
+    "AuthFailureCfg", "BackgroundRefreshCfg", "LabelsRetryCfg",
     "STATUS_OK", "STATUS_OK_EMPTY", "STATUS_TOKEN_UNAVAILABLE",
     "STATUS_NETWORK_ERROR", "STATUS_PARSE_ERROR", "STATUS_HTTP_ERROR",
     "STATUS_BAD_STRUCTURE", "STATUS_BUSINESS_ERROR", "STATUS_MISSING_BUSIINFO",

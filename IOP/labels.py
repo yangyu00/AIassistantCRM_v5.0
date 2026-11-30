@@ -50,6 +50,54 @@ def is_auth_failure(status_code, res_data, auth_cfg):
     return False, ""
 
 
+# 上游明确返回「稍后再试」的 HTTP 状态：网关 / 限流 / 超时类，重试有意义。
+_RETRYABLE_HTTP_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+
+def is_transient_label_failure(
+    status_code, res_data, status, cfg, *, auth_failed=False
+):
+    """判断本次标签查询失败是否为「瞬时故障、值得再试」，返回 ``(是否, 依据)``。
+
+    只认上游明确返回的临时性故障：业务码 / 描述命中配置白名单（如
+    ``99990060 / System is busy, please try later.``）、网关 5xx / 429、
+    网络异常、响应解析 / 结构异常。确定性业务错误（如参数非法）、认证
+    失败（交给 token 失效自愈路径）、以及成功但号码无标签都不重试，
+    避免把「真的没有标签」或稳定错误拖成多次无效请求。
+    ``cfg=None`` 或 ``enabled=False`` 时一律返回 False。
+    """
+    if cfg is None or not cfg.enabled:
+        return False, ""
+    if status in (STATUS_OK, STATUS_OK_EMPTY, STATUS_TOKEN_UNAVAILABLE):
+        return False, ""
+    if auth_failed:
+        return False, "auth_failure（交给 token 失效自愈路径）"
+    if status in (STATUS_NETWORK_ERROR, STATUS_PARSE_ERROR,
+                  STATUS_BAD_STRUCTURE, STATUS_MISSING_BUSIINFO):
+        return True, status
+    if status == STATUS_HTTP_ERROR:
+        try:
+            code = int(status_code)
+        except (TypeError, ValueError):
+            code = 0
+        if code in _RETRYABLE_HTTP_STATUS or code >= 500:
+            return True, f"http_status={status_code}"
+        return False, ""
+    if status == STATUS_BUSINESS_ERROR:
+        data = res_data if isinstance(res_data, dict) else {}
+        res_code = str(data.get("res_code", "")).strip()
+        if res_code and res_code in cfg.codes:
+            return True, f"res_code={res_code}"
+        text = _blob(data.get("res_desc"), data.get("error"),
+                     data.get("error_description"), data.get("msg"),
+                     data.get("message"))
+        for kw in cfg.keywords:
+            if kw and kw in text:
+                return True, f"keyword={kw}"
+        return False, ""
+    return False, ""
+
+
 def parse_custinfo_response_ex(
     res_data: Any,
     *,

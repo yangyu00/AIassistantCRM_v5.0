@@ -245,7 +245,7 @@
 - `order_scenes_by_priority(scenes, rank_rows)`：`rn` 只能 `int()` 成功才入 ranks；排序键有 RN 为 `(0, rn, index)`、无 RN 为 `(1, 0, index)`；`allow_fallback=False` 时才过滤掉无 RN 场景。返回 `(ordered, ranked_set)`。
 - `expand_retain_pairs(rows)`：按位置配对后**只收 `huashu` 非空**的 `(拒绝原因, 挽留话术)`。
 - `pick_retain_pair(retain_pairs, *, rng=None)`：`retain_pairs` 空 → `None`；否则随机返回一条 `(拒绝原因, 挽留话术)`，按「条」抽取、不拆开配对；`rng` 可注入 `random.Random(seed)` 复现，缺省走全局 `random`。
-- `build_output_script(record, *, omit=(), rng=None)`：每段 `line(label, value)` = `<strong>【{label}】</strong>{value or 无}`；痛点 / 营销为多行 `<br>` 拼接；**挽留段只输出 `pick_retain_pair` 随机选中的一条**，单行 `<strong><span style="color:blue;">{reason or 无}：</span></strong>{huashu or 无}`，空召回 → 空段；六段按固定顺序 `<br>` 连接，`omit` 中的段整段不出现。诊断对象调用时不传 `omit`，固定六段。
+- `build_output_script(record, *, omit=(), rng=None)`：每段 `line(label, value)` = `<strong>【{label}】</strong>{value or 无}`；**【资费摘要】整段标红**（标题 + 内容一起包 `<span style="color:red;">…</span>`，外层 span 包住 `line()` 的整行）；痛点 / 营销为多行 `<br>` 拼接；**挽留段只输出 `pick_retain_pair` 随机选中的一条**，单行 `<strong>{reason or 无}：</strong>{huashu or 无}`（拒绝原因只加粗、**不标蓝**），空召回 → 空段；六段按固定顺序 `<br>` 连接，`omit` 中的段整段不出现。诊断对象调用时不传 `omit`，固定六段。
 
 **7 表关联的精确调用（`diagnosis/query.py`）**
 
@@ -287,7 +287,7 @@ record 字段固定为 `product_id / telnum / business_name / business_type / fe
 
 本层不 import `IOP`。请求内编排在 `main.py`：
 
-1. `need_labels(product_id)`（本层 `routing.py`）决定该 ID 是否查标签：商机回捞、诊断链路与卖点话术模块都要用，控损不用，故除控损外一律返回 `True`。诊断由 `F09629` 动态命中、没有静态 ID 白名单，「会不会落到卖点话术」也要等诊断查完 8 表才知道，在 `product_id` 级别无法预判；请求级提供者保证整请求最多查 1 次 IOP。
+1. `need_labels(product_id)`（本层 `routing.py`）决定该 ID 是否查标签：商机回捞、诊断链路与卖点话术模块都要用，控损不用，故除控损外一律返回 `True`。诊断由 `F09629` 动态命中、没有静态 ID 白名单，「会不会落到卖点话术」也要等诊断查完 8 表才知道，在 `product_id` 级别无法预判；请求级提供者保证整请求最多查 1 次 IOP（IOP 客户端内部对「系统繁忙」等瞬时故障的有限次重试属于这一次调用内部，不改变该契约）。
 2. `IopLabelProvider` 在请求内惰性取一次标签，任何失败降级 `{}`；同请求商机 / 诊断 / 卖点话术共用这一份，最多查 1 次 IOP。
 3. 循环外读两次 `dimensions.db`（各 1 次 `mode=ro` 连接、无进程级缓存）：`load_selling_points(所有 productId)` 得 `{product_id: SellingPointRow}`，`load_label_name_mapping()` 得 `{label_id: 显示名}`。两者与 `custom_label_info` 一起传给 `build_product_object()`；工厂按分支只转发：商机对象收标签与维表行并交给 `AuxiliaryPortrait`，诊断取数**只收标签**（不收维表行），控损只收 `record`，**卖点话术收维表行 + 标签 + 显示名映射**，兜底只收维表行用于日志。
 
@@ -359,7 +359,7 @@ return "\n".join(lines).strip().replace("\n", "<br>")
 
 **诊断（`diagnosis/rewrite.py` + `diagnosis/logic.py`）**
 
-`ProductInfoByDiagnosis` 令 `product_name = record.get("business_name") or ""`（只可能是 `F09629.BUSINESS_NAME` 原文），`output_script = build_output_script(record)`，固定六段、不传 `omit`。六段的 `line()` 模板、多行 `<br>` 拼接、挽留蓝色子项见第 6.3 节。
+`ProductInfoByDiagnosis` 令 `product_name = record.get("business_name") or ""`（只可能是 `F09629.BUSINESS_NAME` 原文），`output_script = build_output_script(record)`，固定六段、不传 `omit`。六段的 `line()` 模板、多行 `<br>` 拼接、资费摘要整段标红与挽留拒绝原因只加粗不标蓝见第 6.3 节。
 
 **卖点维表话术（`selling_point_script/logic.py`）**
 

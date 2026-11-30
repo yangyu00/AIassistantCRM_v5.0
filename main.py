@@ -94,7 +94,11 @@ class Args(BaseModel):
 
 
 class IopLabelProvider:
-    """一次请求内的标签惰性提供者，负责同请求只查一次并隔离不同请求。"""
+    """一次请求内的标签惰性提供者，负责同请求只查一次并隔离不同请求。
+
+    IOP 客户端内部对「系统繁忙」等瞬时故障的有限次重试属于这一次调用，
+    不增加本提供者的查询次数，也不会把标签结果带到下一个请求。
+    """
 
     def __init__(self, telnum):
         self.telnum = telnum
