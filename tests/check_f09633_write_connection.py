@@ -1,22 +1,16 @@
-"""F09633 持久性安全自检：全 AVL 固定 WAL + NORMAL，不再有关闭耐久性的入口。
+"""F09633 写入连接自检：固定 WAL + synchronous=NORMAL，主键与 REPLACE 契约。
 
-历史上 F09633 为「8 亿行 / 8 小时」窗口临时启用过
-``journal_mode=OFF + synchronous=OFF``，崩溃可能损坏整库。上游收敛为
-「一个 product_no 一行、SCENE / REASON 分号融合」后规模稳定在 7000~8000
-万行，临时开关与配套的启动删库兜底已全部移除。本自检断言：
+不打任何服务、不连 SFTP。在临时目录跑完整原子切换流程，断言：
 
-1. 12 个 AVL 的 profile 与装配入口都不再有 ``unsafe_no_durability``；
-2. ``.env`` / ``.env.example`` 不再有 ``SYNC_JOURNAL_OFF`` /
-   ``STARTUP_FULL_CHECK`` 键，68 个必需键契约不变；
-3. ``_configure()`` 只下发 WAL + NORMAL 两条 PRAGMA，不含任何 ``= OFF``；
-4. 完整跑一次双套表原子切换后库仍是 WAL，写入连接 synchronous=NORMAL；
-5. 新数据契约：``PRIMARY KEY (product_no)`` + ``INSERT OR REPLACE``。
+1. ``_configure()`` 只下发 WAL + NORMAL 两条 PRAGMA，不含任何 ``= OFF``；
+2. 切换后库文件仍是 WAL，bulk 写入连接 ``synchronous=NORMAL``；
+3. 建表 DDL 含 ``PRIMARY KEY (product_no)``，写入 SQL 为 ``INSERT OR REPLACE``；
+4. ``sftp_avl2db/.env.example`` 保持 68 个必需键，12 个 AVL 正常装配。
 
-用法：``python3 tests/check_f09633_unsafe_write.py``
+用法：``python3 tests/check_f09633_write_connection.py``
 """
 from __future__ import annotations
 
-import inspect
 import sqlite3
 import sys
 import tempfile
@@ -26,12 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from sftp_avl2db.config import load_profiles                 # noqa: E402
-from sftp_avl2db.profiles import build_task                  # noqa: E402
 from sftp_avl2db.sink import build_layout, build_sink        # noqa: E402
-from sftp_avl2db.sink.sqlite_sink import SqliteSink, _configure  # noqa: E402
+from sftp_avl2db.sink.sqlite_sink import _configure          # noqa: E402
 from sftp_avl2db.sink.schema import TableSchema              # noqa: E402
 
-TMP = Path(tempfile.mkdtemp(prefix="f09633_safe_check_"))
+TMP = Path(tempfile.mkdtemp(prefix="f09633_write_check_"))
 AVLS = ("F09554", "F09555", "F09556", "F09591",
         "F09627", "F09628", "F09629", "F09630", "F09631",
         "F09632", "F09633", "F09635")
@@ -55,31 +48,14 @@ def env_keys(path):
 def main():
     profiles = load_profiles(runtime_dir=str(TMP))
 
-    print("=== 1. 临时吞吐开关已从配置装配层移除 ===")
-    check("12 个 AVL 的 profile 都没有 unsafe_no_durability / startup_full_check",
-          all(not hasattr(p, "unsafe_no_durability")
-              and not hasattr(p, "startup_full_check")
-              for p in profiles.values()))
-    for fn in (build_task, build_sink, SqliteSink.__init__):
-        check(f"{fn.__qualname__} 不再接受 unsafe_no_durability 参数",
-              "unsafe_no_durability" not in inspect.signature(fn).parameters)
-
-    print("=== 2. 配置键契约 ===")
-    for f in ("sftp_avl2db/.env", "sftp_avl2db/.env.example"):
-        keys = env_keys(ROOT / f)
-        check(f"{f} 不含临时吞吐键",
-              not any("SYNC_JOURNAL_OFF" in k or "STARTUP_FULL_CHECK" in k
-                      for k in keys),
-              [k for k in keys if "SYNC" in k or "STARTUP_FULL" in k])
-    check(".env.example 仍是 68 个必需键",
-          len(env_keys(ROOT / "sftp_avl2db" / ".env.example")) == 68,
-          len(env_keys(ROOT / "sftp_avl2db" / ".env.example")))
+    print("=== 1. 配置契约 ===")
+    n_keys = len(env_keys(ROOT / "sftp_avl2db" / ".env.example"))
+    check(".env.example 仍是 68 个必需键", n_keys == 68, n_keys)
     check("全部 12 个 AVL 正常装配",
           len(profiles) == len(AVLS) and all(a in profiles for a in AVLS))
 
-    print("=== 3. _configure() 固定 WAL + NORMAL ===")
-    db = TMP / "probe.db"
-    conn = sqlite3.connect(str(db))
+    print("=== 2. _configure() 固定 WAL + NORMAL ===")
+    conn = sqlite3.connect(str(TMP / "probe.db"))
     sqls = []
     conn.set_trace_callback(sqls.append)
     try:
@@ -87,7 +63,7 @@ def main():
     finally:
         conn.close()
     pragmas = [s for s in sqls if s.strip().upper().startswith("PRAGMA")]
-    check("只下发 2 条 PRAGMA（条数契约不变）", len(pragmas) == 2, pragmas)
+    check("只下发 2 条 PRAGMA", len(pragmas) == 2, pragmas)
     check("含 journal_mode = WAL",
           any("journal_mode = WAL" in s for s in pragmas), pragmas)
     check("含 synchronous = NORMAL",
@@ -96,7 +72,7 @@ def main():
           not any("= OFF" in s.upper().replace(" ", "") for s in pragmas),
           pragmas)
 
-    print("=== 4. 完整原子切换后仍是 WAL + NORMAL ===")
+    print("=== 3. 完整原子切换后仍是 WAL + NORMAL ===")
     conf = profiles["F09633"]
     layout = build_layout(conf)
     sink = build_sink(conf, layout=layout, atomic_swap=True)
@@ -127,16 +103,13 @@ def main():
     finally:
         wconn.close()
 
-    print("=== 5. 新数据契约（主键唯一 / REPLACE 收敛）===")
-    schema = TableSchema.from_profile(conf)
-    ddl = schema.create_table_sql("F09633_stage_0")
+    print("=== 4. 主键与 REPLACE 契约 ===")
+    ddl = TableSchema.from_profile(conf).create_table_sql("F09633_stage_0")
     check("建表 DDL 含 PRIMARY KEY (product_no)",
           "PRIMARY KEY (product_no)" in ddl, ddl)
+    sql = sink._sql_for("F09633_stage_0")
     check("写入 SQL 为 INSERT OR REPLACE",
-          sink._sql_for("F09633_stage_0").startswith("INSERT OR REPLACE"),
-          sink._sql_for("F09633_stage_0"))
-    check("不再额外建 stage 索引（主键自带唯一索引）",
-          sink.stats.stage_indexes == 0, sink.stats.stage_indexes)
+          sql.startswith("INSERT OR REPLACE"), sql)
 
     print("=== 结论 ===")
     if _failures:

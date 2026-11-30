@@ -81,7 +81,7 @@ def run(user_rows):
 
 def main():
     print("=== 1. 正常数据：全部不同 REASON 仍全部召回 ===")
-    # 新契约：一个 product_no 一行，SCENE / REASON 分号融合、按位置配对
+    # 一个 product_no 一行，SCENE / REASON 分号融合、按位置配对
     normal = [
         {"scene": "超套;流量不够用;超套", "reason": "痛点A;痛点B;痛点C"},
     ]

@@ -67,15 +67,14 @@ TABLE_SCHEMAS: Final[Mapping[str, tuple[tuple[str, str], ...]]] = {
         ("wl_huashu", "TEXT"),              # WL_HUASHU 挽留话术
     ),
     # F09633 / DWD_MARKET_CONF_USER_SCENE_DS / 用户场景对应关系
-    # 新契约：一个 product_no 一行（唯一主键）。过去分散的多个 SCENE / REASON
-    # 分别用分号（; / ；）融合进同一单元格，两列按位置一一对应；规模稳定在
-    # 约 7000~8000 万行，不再随场景数线性膨胀。融合串可能很长，故用 TEXT。
+    # 一个 product_no 一行；SCENE / REASON 各自用分号（; / ；）融合多个值，
+    # 两列按位置一一对应。融合串可能很长，故用 TEXT。
     "conf_user_scene": (
         ("op_time", "TEXT"),
         ("user_id", "VARCHAR(50)"),              # USER_ID 用户编码
         ("product_no", "VARCHAR(50) NOT NULL"),  # PRODUCT_NO 号码（唯一主键 / 分表键）
         ("scene", "TEXT"),                       # SCENE 多个场景按分号融合
-        ("reason", "TEXT"),                      # REASON 多条痛点诊断按分号融合，与 SCENE 按位置配对
+        ("reason", "TEXT"),                      # REASON 多条痛点按分号融合，与 SCENE 按位置配对
     ),
     # F09635 / 标签ID-标签名（io_samples/README.md 标为 TAGID_TAGNAME）
     # xls 未给该表 DDL：末两列含义未确认，按 sftp_avl2db/README.md 的注册口径
@@ -110,25 +109,12 @@ TABLE_PRIMARY_KEYS: Final[Mapping[str, tuple[str, ...]]] = {
     # 含话术全文：样例存在同一 (产品, 拒绝原因) 对应两条不同挽留话术
     # （说明文档 08「单元格多值按位置拆分」），避免被 REPLACE 丢行
     "product_wlhuashu": ("business_type", "reject_reason", "wl_huashu"),
-    # 一个号码一行：SCENE / REASON 已分号融合进同一单元格，product_no 即唯一主键
+    # 一个号码一行，product_no 即唯一主键
     "conf_user_scene": ("product_no",),
     # 标签名唯一映射标签ID（= IOP 的 ITEMCODE）与两列未确认字段；
     # 诊断按「#标签名&」用 tag_name 反查 tag_id，故以标签名为主键
     "tagid_tagname": ("tag_name",),
 }
-
-
-# 不在 DDL 里声明 PRIMARY KEY 的 schema。历史上 F09633 因 8 亿行导入压力去掉了
-# 物理主键、改为灌完 stage 套再建非唯一 product_no 索引；现在上游收敛为「一个
-# product_no 一行、SCENE / REASON 分号融合」，规模稳定在 7000~8000 万行，已恢复
-# PRIMARY KEY (product_no)，由数据库保证号码唯一，不再依赖「上游保证唯一、写入
-# 侧不去重、在线侧兜底去重」的脆弱契约。当前没有任何表跳过物理主键。
-NO_PHYSICAL_PRIMARY_KEY: Final[frozenset[str]] = frozenset()
-
-
-def has_physical_primary_key(name: str) -> bool:
-    """该表结构是否在 DDL 里声明 PRIMARY KEY。"""
-    return name not in NO_PHYSICAL_PRIMARY_KEY
 
 
 def schema_of(name: str) -> tuple[tuple[str, str], ...]:
@@ -154,7 +140,6 @@ def schema_primary_key(name: str) -> tuple[str, ...]:
 
 
 __all__ = [
-    "TABLE_SCHEMAS", "TABLE_PRIMARY_KEYS", "NO_PHYSICAL_PRIMARY_KEY",
+    "TABLE_SCHEMAS", "TABLE_PRIMARY_KEYS",
     "schema_of", "schema_columns", "schema_primary_key",
-    "has_physical_primary_key",
 ]

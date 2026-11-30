@@ -1,7 +1,7 @@
 """SQLite 落地层：表结构 SQL、库表布局、建表 / 分批写 / 过期清理。
 
 INSERT SQL 文本只在 ``schema.TableSchema.insert_sql()`` 生成；本次写入用哪种
-模式由 ``SqliteSink`` 按「表能力 + 是否全量替换」单点推导。
+模式由 ``SqliteSink`` 按是否全量替换单点推导。
 """
 from .router import AvlDbLayout, build_layout
 from .schema import (

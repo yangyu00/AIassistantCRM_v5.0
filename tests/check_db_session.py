@@ -7,8 +7,8 @@
 2. 异常由 ``_session`` 统一 rollback 后原样抛出，未提交写入不残留；
 3. 两类错误策略保持不变：``purge_expired`` / ``roll_forward_op_time`` /
    ``_cleanup_old`` 记 ``stats.errors`` 后不抛；``ensure_schema`` /
-   ``drop_existing`` / ``_build_stage_indexes`` 直接抛；
-4. 改造方法的正常返回值与 ``WriteStats`` 关键字段不变。
+   ``drop_existing`` 直接抛；
+4. 正常路径返回值与 ``WriteStats`` 关键字段不变。
 
 用法：``python3 tests/check_db_session.py``
 """
@@ -195,17 +195,11 @@ def main():
           and s33.stats.errors[0][1].startswith("cleanup_old:"),
           str(s33.stats.errors))
 
-    # fail-fast: ensure_schema / drop_existing / _build_stage_indexes
+    # fail-fast: ensure_schema / drop_existing
     _, s4 = sink_for("F09627", "fail_fast")
     s4.schema = BrokenSchema(s4.schema, {"create"})
     check("ensure_schema 失败直接抛", raises(lambda: s4.ensure_schema()))
     check("drop_existing 失败直接抛", raises(lambda: s4.drop_existing()))
-
-    _, s5 = sink_for("F09633", "stage_idx", atomic_swap=True)
-    # 物理主键自带 product_no 唯一索引，不再额外建索引，也不依赖 stage 表存在
-    check("_build_stage_indexes 不再建索引、直接返回 0",
-          s5._build_stage_indexes() == 0 and
-          s5.stats.stage_indexes == 0, s5.stats.stage_indexes)
 
     print("=== 4. 正常路径返回值与关键 stats ===")
     p6, s6 = sink_for("F09627", "normal")
@@ -259,9 +253,8 @@ def main():
     finally:
         conn.close()
     check("原子切换写入 12 行", n2 == 12 and s7.stats.rows == 12, str(n2))
-    check("主键自带唯一索引，不再额外建 stage 索引（idx_F09633*=0）",
-          idx_count == 0 and s7.stats.stage_indexes == 0,
-          f"{idx_count}/{s7.stats.stage_indexes}")
+    check("主键自带唯一索引，无额外建的 idx_F09633* 索引",
+          idx_count == 0, str(idx_count))
     check("切换统计与水位",
           s7.stats.swapped_tables == 128 and meta == ("20261120",)
           and swap_left == 0,

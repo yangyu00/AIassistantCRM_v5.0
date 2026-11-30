@@ -3,33 +3,23 @@
 单库连接的 PRAGMA / 回滚 / 关闭统一由 ``_session()`` 管理；只有
 ``_write_rows()`` 因一轮写入要同时持有多库长连接而自行管理。
 
-装配：``profiles.build_task()`` 对「分表 + 全量替换」的 AVL（当前即 F09633）
-传 ``atomic_swap=True``；默认 False。
+分表且开启全量替换的 AVL 启用双套表原子切换，消除每日全量导入的在线侧空窗：
 
-``atomic_swap`` 双套表原子切换，消除每日全量导入的在线侧空窗。
-
-    当前套（在线侧读）  {AVL}_{i}          —— 表名派生规则不变，services/ 零改动
+    当前套（在线侧读）  {AVL}_{i}
     暂存套（导入目标）  {AVL}_stage_{i}
     上一套（切换后）    {AVL}_old_{i}
 
-流程：建空 stage 套（带 ``PRIMARY KEY (product_no)``）→ 约 7000~8000 万行
-``INSERT OR REPLACE`` 灌入 stage → 单个事务里把 128 组
-``{AVL}_{i}`` RENAME 成 ``{AVL}_old_{i}``、把 ``{AVL}_stage_{i}`` RENAME 成
-``{AVL}_{i}``，并在同一事务推进 ``_avl_meta`` 水位 → COMMIT → 独立事务释放
-old 套。RENAME 只改 schema 不搬数据，切换事务是毫秒级；WAL 下在线侧的
-短读连接要么看到提交前的完整旧套、要么看到提交后的完整新套，任意时刻
-``{AVL}_{i}`` 都存在且有数据，不存在「表被 DROP 但还没灌完」的空窗。
+流程：建空 stage 套（带 ``PRIMARY KEY``）→ ``INSERT OR REPLACE`` 灌入 stage
+→ 单个事务里把各组 ``{AVL}_{i}`` RENAME 成 ``{AVL}_old_{i}``、把
+``{AVL}_stage_{i}`` RENAME 成 ``{AVL}_{i}``，并在同一事务推进 ``_avl_meta``
+水位 → COMMIT → 独立事务释放 old 套。RENAME 只改 schema 不搬数据，WAL 下
+在线侧短读连接要么看到提交前的完整旧套、要么看到提交后的完整新套。
 
-导入失败（解析 / 写 stage / 切换三者任一）时当前套完全未被触碰，在线侧
-继续读上一日全量数据；不会出现「失败即空表」。
-代价：磁盘峰值约两套数据（当前 + stage，约 16GB 量级），需预留空间。
+导入失败时当前套未被触碰，在线侧继续读上一日全量数据。代价是磁盘峰值约
+两套数据，需预留空间。
 
-安全性：所有写入连接固定 ``PRAGMA journal_mode = WAL`` +
-``synchronous = NORMAL``，不再为吞吐关闭回滚日志或 fsync；128 组 RENAME
-在同一个 WAL 事务里具备完整回滚能力。上游收敛为「一个 product_no 一行、
-SCENE / REASON 分号融合」后规模稳定在 7000~8000 万行，已恢复物理主键，
-由数据库本身保证号码唯一，不再依赖「上游保证唯一、写入侧不去重」的契约，
-也不再需要「崩溃即直接删库重建」的兜底。
+所有写入连接固定 ``PRAGMA journal_mode = WAL`` + ``synchronous = NORMAL``，
+切换事务具备完整回滚能力。
 """
 from __future__ import annotations
 
@@ -62,12 +52,7 @@ OLD_SUFFIX: str = "_old"
 
 
 def _configure(conn: sqlite3.Connection) -> sqlite3.Cursor:
-    """建表、写入共用的连接配置：固定 ``WAL`` + ``synchronous=NORMAL``。
-
-    历史上 F09633 为「8 亿行 / 8 小时」窗口临时关闭过回滚日志与 fsync，
-    崩溃可能损坏整库、且原子切换事务失去回滚能力。上游收敛到 7000~8000
-    万行后不再需要该吞吐开关，本层也不再提供任何关闭持久性的入口。
-    """
+    """建表、写入共用的连接配置：固定 ``WAL`` + ``synchronous=NORMAL``。"""
     cur = conn.cursor()
     cur.execute("PRAGMA journal_mode = WAL")
     cur.execute("PRAGMA synchronous = NORMAL")
@@ -86,9 +71,8 @@ class WriteStats:
     dropped_tables: int = 0   # 全量替换模式下本次 DROP 并重建的业务表数
     max_op_time: str = ""     # 本文件写入记录里最大的 op_time（原样文本）
     rolled_rows: int = 0      # 最近一次 roll_forward_op_time() 更新的行数
-    swapped_tables: int = 0   # P2：本次原子切换的表数（0 = 未启用 / 空批次）
-    swap_seconds: float = 0.0  # P2：切换事务耗时（RENAME 只改 schema，毫秒级）
-    stage_indexes: int = 0     # P2：本次在 stage 套上建立的查询索引数
+    swapped_tables: int = 0    # 本次原子切换的表数（0 = 未启用 / 空批次）
+    swap_seconds: float = 0.0  # 切换事务耗时（RENAME 只改 schema，毫秒级）
     errors: list[tuple[str, str]] = field(default_factory=list)  # [(库路径, 异常文本)]
 
 
@@ -113,18 +97,14 @@ class SqliteSink:
         self._full_replace = self.drop_before_insert_enabled()
         # 一次写入用哪种 INSERT，只在这里决定；SQL 文本全部由
         # ``TableSchema.insert_sql()`` 生成，调用方不再参与拼串。
-        # ``insert_mode`` 仅作装配层注入点，None = 按「表能力 + 是否全量替换」推导。
+        # ``insert_mode`` 仅作装配层注入点，None = 按是否全量替换推导。
         if insert_mode is not None and insert_mode not in INSERT_MODES:
             raise ValueError(
                 f"insert_mode 只能是 {'/'.join(INSERT_MODES)}，"
                 f"当前为 {insert_mode!r}")
-        if not self.schema.physical_pk:
-            # 无唯一约束的表没有冲突可覆盖，REPLACE / upsert 都不成立。
-            self.insert_mode = "plain"
-        elif insert_mode is not None:
-            self.insert_mode = insert_mode
-        else:
-            self.insert_mode = "replace" if self._full_replace else "upsert"
+        if insert_mode is None:
+            insert_mode = "replace" if self._full_replace else "upsert"
+        self.insert_mode = insert_mode
         self.bulk_pragmas = bool(bulk_pragmas)
         # 只对分表 AVL 启用全局水位；固定表保持原有「单桶满批提交」语义。
         num_tables = int(getattr(layout, "num_tables", 0) or 0)
@@ -136,7 +116,7 @@ class SqliteSink:
         if self.global_flush_rows < 0:
             raise ValueError("global_flush_rows 不能为负")
 
-        # ---- P2：双套表原子切换 ------------------------------------------
+        # ---- 双套表原子切换 ----------------------------------------------
         self.atomic_swap = bool(atomic_swap)
         self._stage_layout = None
         if self.atomic_swap:
@@ -234,8 +214,7 @@ class SqliteSink:
 
         ``bulk=True`` 走 ``_connect()``（额外 cache_size / temp_store /
         busy_timeout，并累计 ``stats.connections``）；``False`` 不计数，
-        与建表 / 清理路径一致。``_configure()`` 固定 WAL + synchronous=NORMAL，
-        没有按 AVL 关闭回滚日志 / fsync 的分支。
+        与建表 / 清理路径一致。``_configure()`` 固定 WAL + synchronous=NORMAL。
 
         事务边界仍归调用方：``commit()`` 在 with 内显式执行，本上下文不替
         调用方决定何时提交。异常统一 rollback 后原样抛出；「记 errors 后继续」
@@ -344,7 +323,7 @@ class SqliteSink:
             return str(Path(db_path)), table
         return route
 
-    # ---- 灌入主体（原 P1 write() 拆出，行为不变） ------------------------
+    # ---- 灌入主体 --------------------------------------------------------
 
     def _write_rows(self, filename: str, rows: Iterable[tuple], layout,
                     *, drop_targets: bool = True) -> int:
@@ -441,7 +420,7 @@ class SqliteSink:
             batches.clear()
         return self.stats.rows
 
-    # ---- P2：双套表原子切换 ----------------------------------------------
+    # ---- 双套表原子切换 --------------------------------------------------
 
     def _prepare_stage(self) -> int:
         """清掉上一轮遗留的 old 套，重建空的 stage 套；当前套完全不动。
@@ -506,20 +485,9 @@ class SqliteSink:
             # 失败只记 errors，不影响已切换的数据；下一轮 _prepare_stage() 兜底。
             self.stats.errors.append((str(db_path), f"cleanup_old: {e}"))
 
-    def _build_stage_indexes(self) -> int:
-        """stage 套的 ``product_no`` 索引由主键自带，不再额外建索引。
-
-        旧口径为 8 亿行裸灌去掉物理主键、灌完再建非唯一 ``product_no`` 索引；
-        现在表带 ``PRIMARY KEY (product_no)``，SQLite 自动维护唯一索引，在线侧
-        ``WHERE product_no = ?`` 直接命中它，既省一遍建索引扫描，也不会在
-        RENAME 轮转时留下与 old 套同名的冗余索引。返回 0 表示未额外建索引。
-        """
-        self.stats.stage_indexes = 0
-        return 0
-
     def _write_atomic_swap(self, filename: str, rows: Iterable[tuple],
                            layout) -> int:
-        """双套表全量导入编排：建 stage → 灌 stage（主键即索引）→ 原子切换 → 释放 old。"""
+        """双套表全量导入编排：建 stage → 灌 stage → 原子切换 → 释放 old。"""
         # a) 当前套完全不动，在线侧此时读到的仍是上一日全量数据
         self.stats.dropped_tables = self._prepare_stage()
         # b) 灌进 stage（drop_targets=False，表已建好）
@@ -528,7 +496,6 @@ class SqliteSink:
         # c) 空批次不切换也不推进水位，保留当前套
         if self.stats.rows <= 0:
             return 0
-        self._build_stage_indexes()
         self._atomic_switch(filename)
         # d) 释放 old 套；失败不影响已切换的数据
         self._cleanup_old()
@@ -640,8 +607,7 @@ def build_sink(profile, *, layout=None, table_schema: TableSchema | None = None,
                insert_mode: str | None = None,
                bulk_pragmas: bool = True,
                atomic_swap: bool = False) -> SqliteSink:
-    """装配写入层。``atomic_swap`` 默认关闭，``insert_mode=None`` 自动推导；
-    所有连接固定 WAL + NORMAL，不提供关闭持久性的入口。"""
+    """装配写入层。``atomic_swap`` 默认关闭，``insert_mode=None`` 自动推导。"""
     if layout is None:
         from .router import build_layout
         layout = build_layout(profile)

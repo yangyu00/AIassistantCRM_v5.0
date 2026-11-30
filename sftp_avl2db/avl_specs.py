@@ -76,9 +76,8 @@ AVL_SPECS: Final[Mapping[str, AvlSpec]] = {
     ),
     "F09633": AvlSpec(                       # DWD_MARKET_CONF_USER_SCENE_DS
         name="F09633", project="diagnosis",
-        # 用户场景表：一个 product_no 一行（SCENE / REASON 分号融合），规模稳定
-        # 在约 7000~8000 万行；仍按 product_no 分表，分表数由 .env 的
-        # F09633_NUM_TABLES 配置，落库时由 build_layout() 枚举全部分表。
+        # 用户场景表：一个 product_no 一行，SCENE / REASON 分号融合；
+        # 按 product_no 分表，分表数由 .env 的 F09633_NUM_TABLES 配置。
         schema="conf_user_scene", parser="flat", sharded=True,
     ),
     "F09635": AvlSpec(                       # TAGID_TAGNAME（xls 未给 DDL）

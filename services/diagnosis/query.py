@@ -123,7 +123,6 @@ async def build_diagnosis_record(product_id, telnum, *, custom_label_info=None):
         return db_empty(AVL_PRODUCT_SCENE)
 
     # ③ 用户场景 + 痛点诊断（F09633，一个 product_no 一行）
-    # F09633 约 7000~8000 万行、按 product_no 分 128 张表且该列唯一；这里带的
     # 标量 product_no 既是查询键也是分表键，reader 精确定位一张分表、不广播。
     # 该行的 SCENE / REASON 是分号融合的多值串，由 expand_user_scenes()
     # 按位置展开成 (scene, reason) 列表。

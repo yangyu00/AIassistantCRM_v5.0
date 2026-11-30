@@ -193,7 +193,7 @@ def main():
         SAMPLES / "F0955420261110000000.AVL"))
     check("商机末列原样保留文本", old_first[-1] == "3", repr(old_first[-1]))
 
-    print("=== 1c. F09633 分表（product_no 唯一、约 7000~8000 万行）===")
+    print("=== 1c. F09633 分表（product_no 唯一）===")
     conf33 = write_profiles["F09633"]
     n33 = conf33.num_tables
     check("F09633 声明为分表（写入侧 / 在线侧各自声明）",
@@ -657,7 +657,7 @@ def main():
         # 有产品映射，但该号码的用户场景与产品场景无交集 → 5b 验证兜底
         ("2026-11-20", BT, NO_INTERSECT_PID, "【交集空套餐】交集空摘要"),
     ])
-    # 新契约：一个 product_no 一行，SCENE / REASON 用分号融合、按位置配对。
+    # 一个 product_no 一行，SCENE / REASON 用分号融合、按位置配对。
     # append_rows 走 upsert，会原地覆盖样例里 TEL 的那一行；第三个「超套」
     # 带不同文案，用于验证「汇总全部交集场景的痛点」仍为 3 条。
     append_rows("F09633", [
@@ -701,7 +701,7 @@ def main():
     check("多值按位置配对（不等长补空）",
           logic.pairs_by_position("a|b|c", "x|y") ==
           [("a", "x"), ("b", "y"), ("c", "")])
-    check("F09633 分号融合值按位置展开（含全角分号 / 竖线兼容）",
+    check("F09633 分号融合值按位置展开（含全角分号）",
           logic.expand_user_scenes([
               {"scene": "超套;低套内流量；无宽带", "reason": "痛点A;痛点B;痛点C"}])
           == [("超套", "痛点A"), ("低套内流量", "痛点B"),

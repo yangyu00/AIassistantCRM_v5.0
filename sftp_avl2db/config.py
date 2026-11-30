@@ -137,12 +137,9 @@ class TaskProfileConfig:
     schema: tuple[tuple[str, str], ...]
     schema_name: str                         # table_schemas.py 里的 key
     primary_key: tuple[str, ...]             # TABLE_PRIMARY_KEYS 注册的主键列（可复合）
-    physical_pk: bool                        # 建表 DDL 是否声明 PRIMARY KEY
     parser: str                              # "flat" | "continuation"
     sharded: bool                            # 该 db 内是否按 product_no 分表
     num_tables: int                          # 分表数；固定表为 0
-    # 所有 AVL 的写入连接固定 WAL + synchronous=NORMAL；不再有按 AVL 关闭
-    # 回滚日志 / fsync 的临时吞吐开关，也不再有配套的启动全库页校验开关。
     remote_name_tmpl: str
 
     @property
@@ -163,9 +160,7 @@ class TaskProfileConfig:
 def load_profiles(runtime_dir=None) -> dict[str, TaskProfileConfig]:
     """读包内 ``.env``、按 AVL 装配、跑契约校验，返回冻结的 profile 表。"""
     from .avl_specs import spec_of, validate_specs
-    from .table_schemas import (
-        TABLE_PRIMARY_KEYS, TABLE_SCHEMAS, has_physical_primary_key,
-    )
+    from .table_schemas import TABLE_PRIMARY_KEYS, TABLE_SCHEMAS
 
     v = _read_env(ENV_PATH)
     root = Path(runtime_dir) if runtime_dir is not None else RUNTIME_DIR
@@ -202,7 +197,6 @@ def load_profiles(runtime_dir=None) -> dict[str, TaskProfileConfig]:
             schema=tuple(TABLE_SCHEMAS[spec.schema]),
             schema_name=spec.schema,
             primary_key=tuple(TABLE_PRIMARY_KEYS[spec.schema]),
-            physical_pk=has_physical_primary_key(spec.schema),
             parser=spec.parser,
             sharded=spec.sharded,
             num_tables=_num_tables(v, name) if spec.sharded else 0,

@@ -230,9 +230,10 @@
 | `ALLOW_ENTRY_SCRIPT_FALLBACK` | `True`（允许无 RN 的交集场景按原顺序补位） |
 | `EMPTY_TEXT` | `无` |
 
-两条含竖线的正则放在表格外以免与 Markdown 列分隔符冲突；`TAG_PLACEHOLDER_RE` 见上表，这里一并列出：
+以下正则放在表格外以免与 Markdown 列分隔符冲突：
 
 - `MULTI_VALUE_SPLIT_RE` = `[|｜\n]+`（竖线 / 全角竖线 / 单元格内换行；**不含逗号、分号**）
+- `USER_SCENE_SPLIT_RE` = `[;；]+`（F09633 的 `SCENE` / `REASON` 分号融合值，按位置一一对应）
 - `FEE_BRACKET_RE` = `【([^】]*)】|\[([^\[\]]*)\]`（同时支持 ASCII `[]`）
 - `TAG_PLACEHOLDER_RE` = `#([^#&]+)&`（`#` / `&` 包裹标签名；中间不含 `#` / `&`）
 
@@ -241,7 +242,7 @@
 - `split_fee_name(text)`：`strip()` 后无括号 → `("", 全文)`；有括号 → 名称取 `group(1) or group(2)`，摘要为**用该正则删掉全部括号**后的剩余文本再 `strip()`。样例 `【五大重点客群】不限量客户10元享40G阈值扩容` → `("五大重点客群", "不限量客户10元享40G阈值扩容")`。
 - `split_multi()` → 去空白、去空项；`pairs_by_position()` 用 `zip_longest(..., fillvalue="")` 按相同下标配对。
 - `dedup()` 按首次出现顺序去重、跳过空值；`extract_scripts(rows, column)` 取列、`strip()` 后 `dedup`。
-- `expand_user_scenes(rows)`：用 `USER_SCENE_SPLIT_RE`（分号 `;` / 全角 `；`，兼容竖线 / 换行）把每行的 `SCENE` / `REASON` 融合串按位置展开成 `(scene, reason)`；新契约下一个 `product_no` 只有一行，仍兼容历史多行 / 竖线形态。只收 `scene` 非空的配对；`intersect_scenes()` 保留交集首次出现顺序，同一场景可贡献多条非空 `REASON` 作为痛点诊断。主链路 `query.py` 在拿到 `pain_points` 后再过一次 `dedup()`，兜底融合串里偶然重复的文案，按首次出现去重、不误伤不同文案。话术维表 `F09631` / `F09632` 仍只按 `MULTI_VALUE_SPLIT_RE`（竖线 / 换行）拆分，不被分号误拆。
+- `expand_user_scenes(rows)`：用 `USER_SCENE_SPLIT_RE`（分号 `;` / 全角 `；`）把每行的 `SCENE` / `REASON` 融合串按位置展开成 `(scene, reason)`；一个 `product_no` 只有一行。只收 `scene` 非空的配对；`intersect_scenes()` 保留交集首次出现顺序，同一场景可贡献多条非空 `REASON` 作为痛点诊断。主链路 `query.py` 在拿到 `pain_points` 后再过一次 `dedup()`，兜底融合串里偶然重复的文案，按首次出现去重、不误伤不同文案。话术维表 `F09631` / `F09632` 仍只按 `MULTI_VALUE_SPLIT_RE`（竖线 / 换行）拆分，不被分号误拆。
 - `order_scenes_by_priority(scenes, rank_rows)`：`rn` 只能 `int()` 成功才入 ranks；排序键有 RN 为 `(0, rn, index)`、无 RN 为 `(1, 0, index)`；`allow_fallback=False` 时才过滤掉无 RN 场景。返回 `(ordered, ranked_set)`。
 - `expand_retain_pairs(rows)`：按位置配对后**只收 `huashu` 非空**的 `(拒绝原因, 挽留话术)`。
 - `pick_retain_pair(retain_pairs, *, rng=None)`：`retain_pairs` 空 → `None`；否则随机返回一条 `(拒绝原因, 挽留话术)`，按「条」抽取、不拆开配对；`rng` 可注入 `random.Random(seed)` 复现，缺省走全局 `random`。

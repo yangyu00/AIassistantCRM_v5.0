@@ -50,7 +50,6 @@ class TableSchema:
     columns: tuple[tuple[str, str], ...]
     primary_key: str | tuple[str, ...] = "product_no"
     time_column: str = "op_time"
-    physical_pk: bool = True
 
     @classmethod
     def from_profile(cls, profile) -> "TableSchema":
@@ -59,7 +58,6 @@ class TableSchema:
             columns=tuple(tuple(c) for c in profile.schema),
             primary_key=getattr(profile, "primary_key", "product_no"),
             time_column=getattr(profile, "time_column", "op_time"),
-            physical_pk=getattr(profile, "physical_pk", True),
         )
 
     @property
@@ -86,8 +84,6 @@ class TableSchema:
 
     def create_table_sql(self, table_name: str) -> str:
         cols = self.column_ddl()
-        if not self.physical_pk:
-            return f"CREATE TABLE IF NOT EXISTS {table_name} ({cols})"
         pk = ", ".join(self.primary_key_columns)
         return (f"CREATE TABLE IF NOT EXISTS {table_name} "
                 f"({cols}, PRIMARY KEY ({pk}))")
@@ -96,24 +92,19 @@ class TableSchema:
                    mode: InsertMode | None = None) -> str:
         """全部 INSERT SQL 文本的唯一来源，按 ``mode`` 显式生成。
 
-        ``plain``   = 纯 INSERT（无唯一约束 / 空表裸灌）
+        ``plain``   = 纯 INSERT
         ``replace`` = INSERT OR REPLACE（全量替换，灌重建后的空表）
         ``upsert``  = INSERT ... ON CONFLICT DO UPDATE（按主键原地覆盖，
                       需 SQLite >= 3.24；同一主键只保留最新一条、非主键列
                       全取本批值，不删旧行、不换 rowid、不产生 freelist 碎片）
 
-        ``mode=None``（离线自检直接调用时）按表自身能力推导：有物理主键走
-        upsert、无物理主键走 plain。无物理主键的表没有唯一约束可冲突，显式
-        指定 replace / upsert 会直接报错，而不是静默生成跑不起来的 SQL。
+        ``mode=None``（离线自检直接调用时）按 upsert 推导。
         """
         if mode is None:
-            mode = "upsert" if self.physical_pk else "plain"
+            mode = "upsert"
         if mode not in INSERT_MODES:
             raise ValueError(
                 f"insert mode 只能是 {'/'.join(INSERT_MODES)}，当前为 {mode!r}")
-        if not self.physical_pk and mode != "plain":
-            raise ValueError(
-                f"表 {table_name} 无物理主键，不支持 {mode}；只能用 plain")
 
         names = ", ".join(self.column_names)
         placeholders = ", ".join("?" for _ in self.column_names)

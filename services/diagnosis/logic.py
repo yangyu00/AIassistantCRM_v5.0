@@ -44,16 +44,9 @@ def split_multi(value):
     return split_multi_by(value, MULTI_VALUE_SPLIT_RE)
 
 
-def split_user_scene(value):
-    """F09633 的 SCENE / REASON 单元格：分号融合值（兼容竖线 / 换行）。"""
-    return split_multi_by(value, USER_SCENE_SPLIT_RE)
-
-
-def pairs_by_position(left_cell, right_cell, *, split_re=None):
-    """两个多值单元格按相同下标一一配对；``split_re`` 可指定专用分隔符。"""
-    pattern = split_re if split_re is not None else MULTI_VALUE_SPLIT_RE
-    left, right = (split_multi_by(left_cell, pattern),
-                   split_multi_by(right_cell, pattern))
+def pairs_by_position(left_cell, right_cell):
+    """两个多值单元格按相同下标一一配对（通用分隔符）。"""
+    left, right = split_multi(left_cell), split_multi(right_cell)
     return [(l or "", r or "") for l, r in zip_longest(left, right, fillvalue="")]
 
 
@@ -70,18 +63,16 @@ def dedup(values):
 
 # 场景交集
 def expand_user_scenes(rows):
-    """F09633 → ``[(scene, reason), ...]``，融合值按位置展开。
+    """F09633 → ``[(scene, reason), ...]``：单行融合串按位置展开。
 
-    新契约：一个 ``product_no`` 只有一行，该行的 ``scene`` / ``reason`` 各自
-    用分号融合多个值，按位置一一对应；仍兼容历史上「一个号码多行、单元格内
-    竖线多值」的形态。``intersect_scenes`` 消费的就是这里展开后的扁平
-    ``(scene, reason)`` 列表，后续链路无需感知行数变化。
+    ``scene`` / ``reason`` 各自用分号融合多个值，按位置一一对应；展开后的
+    扁平列表交给 ``intersect_scenes``，后续链路无需感知单元格内部结构。
     """
     pairs = []
     for row in rows:
-        for scene, reason in pairs_by_position(
-                row.get("scene"), row.get("reason"),
-                split_re=USER_SCENE_SPLIT_RE):
+        scenes = split_multi_by(row.get("scene"), USER_SCENE_SPLIT_RE)
+        reasons = split_multi_by(row.get("reason"), USER_SCENE_SPLIT_RE)
+        for scene, reason in zip_longest(scenes, reasons, fillvalue=""):
             if scene:
                 pairs.append((scene, reason))
     return pairs
@@ -256,7 +247,7 @@ def build_output_script(record, *, omit=(), rng=None):
 
 
 __all__ = [
-    "split_fee_name", "split_multi", "split_multi_by", "split_user_scene",
+    "split_fee_name", "split_multi", "split_multi_by",
     "pairs_by_position", "dedup",
     "expand_user_scenes", "intersect_scenes", "order_scenes_by_priority",
     "expand_retain_pairs", "extract_scripts", "pick_retain_pair",

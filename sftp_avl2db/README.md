@@ -82,7 +82,7 @@ runtime/
 
 ## 5. 配置
 
-唯一来源 `sftp_avl2db/.env`（68 个必需键 + 8 个可选 `<AVL>_DROP_BEFORE_INSERT` 覆盖键），唯一入口 `load_profiles()`；不读系统环境变量，没有第二套解析入口。语法只认整行 `#` 注释与 `KEY=VALUE`，不做引号、行内注释或 `${VAR}` 插值。可选键不计入 68 个必需键，`<AVL>_DROP_BEFORE_INSERT` 缺省回落到全局键 `AVL_DROP_BEFORE_INSERT`。历史上 `F09633` 的两个临时吞吐配套键已删除，见「F09633 数据契约与写入安全性」。
+唯一来源 `sftp_avl2db/.env`（68 个必需键 + 8 个可选 `<AVL>_DROP_BEFORE_INSERT` 覆盖键），唯一入口 `load_profiles()`；不读系统环境变量，没有第二套解析入口。语法只认整行 `#` 注释与 `KEY=VALUE`，不做引号、行内注释或 `${VAR}` 插值。可选键不计入 68 个必需键，`<AVL>_DROP_BEFORE_INSERT` 缺省回落到全局键 `AVL_DROP_BEFORE_INSERT`。详见「F09633 数据契约」。
 
 | 文件 | 作用 |
 |---|---|
@@ -166,7 +166,7 @@ runtime/
 
 默认 `0`：`SqliteSink.write()` 仍按主键 `INSERT ... ON CONFLICT DO UPDATE`（upsert） 追加，历史行由 `cleanup_expired()` 按 `DATA_EXPIRE_DAYS` 管控。
 
-设为 `1`：每个 AVL 文件**写入前**，`write()` 先对该 AVL 布局枚举出的全部目标表执行 `DROP TABLE IF EXISTS`，再用同一份建表 DDL 立即重建，然后才写入本批记录；`_avl_meta` 是批次水位表、不进 layout，保留不动。例外是「分表且开启全量替换」的 `F09633`：`profiles.build_task()` 自动传 `atomic_swap=True`，`write()` 走 `_write_atomic_swap()`，以 `INSERT OR REPLACE` 灌带 `PRIMARY KEY (product_no)` 的 `{AVL}_stage_{分表号}` 套（主键自带唯一索引，不再额外建索引），再在单个 WAL 事务把 128 组当前套 RENAME 成 `{AVL}_old_{分表号}`、stage 套 RENAME 成当前套并推进 `_avl_meta` 水位，最后释放 old 套。效果是「表里只保留最新 AVL 的数据」，重复 `product_no` 由主键收敛，上游不再下发的号码不会残留，也不需要靠新鲜度窗口挡旧行。
+设为 `1`：每个 AVL 文件**写入前**，`write()` 先对该 AVL 布局枚举出的全部目标表执行 `DROP TABLE IF EXISTS`，再用同一份建表 DDL 立即重建，然后才写入本批记录；`_avl_meta` 是批次水位表、不进 layout，保留不动。例外是「分表且开启全量替换」的 `F09633`：`profiles.build_task()` 自动传 `atomic_swap=True`，`write()` 走 `_write_atomic_swap()`，以 `INSERT OR REPLACE` 灌带 `PRIMARY KEY (product_no)` 的 `{AVL}_stage_{分表号}` 套（主键自带唯一索引），再在单个 WAL 事务把 128 组当前套 RENAME 成 `{AVL}_old_{分表号}`、stage 套 RENAME 成当前套并推进 `_avl_meta` 水位，最后释放 old 套。效果是「表里只保留最新 AVL 的数据」，重复 `product_no` 由主键收敛，上游不再下发的号码不会残留，也不需要靠新鲜度窗口挡旧行。
 
 - 作用点在 `sftp_avl2db/sink/sqlite_sink.py::write()`：`F09633` 走 `_write_atomic_swap()`，其余开启全量替换的 AVL 走 `drop_existing()`。全量替换模式的启动说明与单文件导入前那行模式日志，文案由 sink 的 `startup_notice()` / `write_mode_log()` 提供，runner 只决定何时打印、不描述写入实现；sink 未提供该方法时（测试替身）回落到与 profile 口径一致的通用 DROP 描述。离线自检直调 `build_sink()` 时不传 `atomic_swap`，仍按 DROP 重建断言。
 - 当天文件未到达、同轮兜底导入「前一天 + 当天」两个日期文件时，每次 `write()` 都会重建一次，最终只剩最后一个文件的数据——这正是「存入最新 AVL 之前清旧」的语义。**当天文件已到达时不会走到这条路径**：该轮只处理当天，前一天文件直接跳过，避免同一轮把整批数据重灌两遍。
@@ -174,54 +174,41 @@ runtime/
 - 风险提示：走 `drop_existing()` 的 AVL 里 `DROP` 在写入前已提交，若该批解析 / 写入中途失败，表里会是空表或半批数据，需用 `--force-reload` 重跑补齐；同一远程文件连续 2 次失败（`DROP_FAILURE_LIMIT=2`）会被写入 `runtime/state/{AVL}.drop_quarantine` 并停止自动重试，预检阶段命中隔离即返回 SKIP，需人工删除标记中该行或用 `--force-reload` 解除；控损（含断供兜底）不参与该闸门；建议配合任务锁与失败告警使用。`F09633` 的原子切换路径在切换前完全不动当前套，导入失败时在线侧仍读上一日全量数据，但需预留当前套 + stage 套两份磁盘空间。
 - 只对部分 AVL 开启时，写 `<AVL>_DROP_BEFORE_INSERT=1` 覆盖全局 `0`，例如只让诊断 8 张表走全量替换。
 
-自检：`python tests/check_drop_before_insert.py`（覆盖关闭 / 开启 / 分表 / 按 AVL 覆盖 / 按业务窗口 / 365 天保留期）；`python tests/check_f09633_write_optimization.py`（覆盖物理主键 DDL / `INSERT OR REPLACE` 收敛重复号码 / 主键唯一索引 / 两轮原子切换 / 在线侧 `reader` 命中主键索引）；`python tests/check_pain_points_dedup.py`（覆盖融合串里重复文案时诊断 `pain_points` 的兜底去重）；`python tests/check_insert_mode.py`（覆盖三种 `insert_mode` 的单点推导 / SQL 文本唯一来源 / 非法组合显式报错 / 装配注入点仍可用）；`python tests/check_runner_refactor.py`（覆盖模式文案由 sink 逐字符提供 / runner 只决定何时打印且替身兜底不变 / `import_one()` 拆分后 SKIP·MISSING·FAILED·OK 四态与清单登记时机 / 控损 0 字节短路）；`python tests/check_db_session.py`（覆盖 `_session()` 的 bulk / 非 bulk PRAGMA 与连接计数 / 异常统一 rollback / 两类错误策略不串 / 九个改造方法的返回值与关键 `WriteStats`）。
+自检：`python tests/check_drop_before_insert.py`（覆盖关闭 / 开启 / 分表 / 按 AVL 覆盖 / 按业务窗口 / 365 天保留期）；`python tests/check_f09633_write_contract.py`（覆盖物理主键 DDL / `INSERT OR REPLACE` 收敛重复号码 / 主键唯一索引 / 两轮原子切换 / 在线侧 `reader` 命中主键索引）；`python tests/check_pain_points_dedup.py`（覆盖融合串里重复文案时诊断 `pain_points` 的兜底去重）；`python tests/check_insert_mode.py`（覆盖三种 `insert_mode` 的单点推导 / SQL 文本唯一来源 / 非法组合显式报错 / 装配注入点仍可用）；`python tests/check_runner_refactor.py`（覆盖模式文案由 sink 逐字符提供 / runner 只决定何时打印且替身兜底不变 / `import_one()` 拆分后 SKIP·MISSING·FAILED·OK 四态与清单登记时机 / 控损 0 字节短路）；`python tests/check_db_session.py`（覆盖 `_session()` 的 bulk / 非 bulk PRAGMA 与连接计数 / 异常统一 rollback / 两类错误策略不串 / 九个改造方法的返回值与关键 `WriteStats`）。
 
-### F09633 数据契约与写入安全性
+### F09633 数据契约
 
-上游把过去「一个 `product_no` 对应多个 `scene`、分散成多行」的形态收敛成了
-**一个 `product_no` 一行**：多个 `SCENE` 用分号（半角 `;` / 全角 `；`）融合进
-`scene` 单元格，对应的多条 `REASON` 同样分号融合进 `reason` 单元格，两列按
-位置一一对应。规模因此稳定在约 **7000~8000 万行**，不再随场景数线性膨胀
-（此前约 8 亿行）。样例见 `io_samples/F0963320261120000000.AVL` 与
-`io_samples/README.md` 第 5 节。
+`F09633` 为**一个 `product_no` 一行**：多个 `SCENE` 用分号（半角 `;` /
+全角 `；`）融合进 `scene` 单元格，对应的多条 `REASON` 同样分号融合进
+`reason` 单元格，两列按位置一一对应。样例见
+`io_samples/F0963320261120000000.AVL` 与 `io_samples/README.md` 第 5 节。
 
 **写入侧契约**：
 
 | 项 | 口径 |
 |---|---|
-| 主键 | `PRIMARY KEY (product_no)`，物理主键，写入侧 / 在线侧 `TABLE_PRIMARY_KEYS` 同步 |
+| 主键 | `PRIMARY KEY (product_no)`，写入侧 / 在线侧 `TABLE_PRIMARY_KEYS` 同步 |
 | 列类型 | `scene` / `reason` 升为 `TEXT` 以容纳融合串 |
 | 分表 | `crc32(product_no) % 128`，分表键与在线查询键一致 |
 | 全量替换 | 双套表原子切换：stage 套带主键，`INSERT OR REPLACE` 灌入，128 组 RENAME + `_avl_meta` 水位在同一 WAL 事务提交 |
-| 唯一性 | 由数据库主键保证；同一批里重复 `product_no` 被 `REPLACE` 收敛为最后一条，不再依赖「上游保证唯一、写入侧不去重」 |
-| 查询索引 | 主键自带唯一索引，不再额外建非唯一 `product_no` 索引 |
+| 唯一性 | 由数据库主键保证；同一批里重复 `product_no` 被 `REPLACE` 收敛为最后一条 |
+| 查询索引 | 主键自带唯一索引 |
 
-**安全性（本次修复）**：历史上为「8 亿行 / 8 小时」窗口临时启用过
-`F09633_SYNC_JOURNAL_OFF=1`（`journal_mode=OFF + synchronous=OFF`），并配套
-「进程启动判定损坏即**直接删除损坏库、不留副本**重建空库」的兜底。规模收敛后：
-
-1. 两个可选键 `F09633_SYNC_JOURNAL_OFF` / `F09633_STARTUP_FULL_CHECK` 已从
-   `.env` / `.env.example` 删除；`load_profiles()` / `build_task()` /
-   `build_sink()` 不再装配 `unsafe_no_durability`，`_configure()` 固定
-   `WAL + synchronous=NORMAL`，没有任何关闭回滚日志或 fsync 的入口。
-2. 启动库健康检查、`DbHealth`、`*.unsafe_mode` 标记、`rebuild_corrupt_db()`
-   删库重建链路全部移除——损坏库文件不会被自动删除，需人工备份后处理。
-3. 128 组 RENAME 在同一个 WAL 事务里具备完整回滚能力，在线侧短读连接要么
-   看到提交前的完整旧套、要么看到提交后的完整新套。
-4. 恢复物理主键后由数据库保证 `product_no` 唯一，`services/diagnosis/query.py`
-   的 `pain_points` 首次出现去重只用于兜底融合串里的重复文案，不再是
-   「上游违约」的防线。
+**写入连接与事务**：所有连接固定 `WAL + synchronous=NORMAL`，各组 RENAME 在
+同一个 WAL 事务里提交、具备完整回滚能力；在线侧短读连接要么看到提交前的
+完整旧套、要么看到提交后的完整新套。损坏库文件不会被自动删除，需人工备份
+后处理。物理主键由数据库保证 `product_no` 唯一，`query.py` 的 `pain_points`
+去重只用于兜底融合串里的重复文案。
 
 **在线侧读取**：`services/diagnosis/constants.py::USER_SCENE_SPLIT_RE` 只作用于
-`expand_user_scenes()`，按分号（兼容竖线 / 换行）把单行的 `SCENE` / `REASON`
-按位置展开成 `(scene, reason)` 列表；`F09631` / `F09632` 的话术多值仍只认
+`expand_user_scenes()`，按分号把单行的 `SCENE` / `REASON` 按位置展开成
+`(scene, reason)` 列表；`F09631` / `F09632` 的话术多值仍只认
 `MULTI_VALUE_SPLIT_RE`（竖线 / 换行），不会被分号误拆。
 
-自检：`python tests/check_f09633_write_optimization.py`（主键 / DDL / REPLACE
-收敛 / 两轮原子切换 / 在线命中唯一索引）；`python tests/check_f09633_unsafe_write.py`
-（全 AVL 固定 WAL+NORMAL、临时键与注入点已移除）；`python
-tests/check_f09633_startup_rebuild.py`（不再启动删库、损坏库不被自动删除）；
-`python tests/check_pain_points_dedup.py`（融合串重复文案兜底去重）。
+自检：`python tests/check_f09633_write_contract.py`（主键 / DDL / REPLACE
+收敛 / 两轮原子切换 / 在线命中唯一索引）；`python tests/check_f09633_write_connection.py`
+（写入连接 WAL+NORMAL、主键与 REPLACE 契约）；`python tests/check_pain_points_dedup.py`
+（融合串重复文案兜底去重）。
 
 ## 6. 新增业务 / 新增 AVL
 
@@ -315,7 +302,7 @@ tests/check_f09633_startup_rebuild.py`（不再启动删库、损坏库不被自
 | `F09633` | 用户场景对应关系（**分表**） | `conf_user_scene` | `op_time, user_id, product_no, scene, reason` | `product_no`（物理 `PRIMARY KEY`，唯一） |
 | `F09635` | 标签ID-标签名 | `tagid_tagname` | `op_time, tag_id, tag_name, unknown1, unknown2` | `tag_name` |
 
-主键口径：`op_time` 不进主键，主键列自动补 `NOT NULL`；`DROP_BEFORE_INSERT=0` 的业务按主键 `INSERT ... ON CONFLICT DO UPDATE`（upsert）覆盖最新批次，`=1` 的业务先重建表再写入。`F09635` 以 `tag_name` 为主键（在线侧查询键同）：诊断话术里出现的是 `#标签名&`，按标签名反查 `tag_id`（= IOP 的 `ITEMCODE`）才能取到 `ITEMVALUE`，写入侧与在线侧 `TABLE_PRIMARY_KEYS` 同步。**部署提示**：`CREATE TABLE IF NOT EXISTS` 不会改写已有表的主键。`F09631` / `F09632` 把话术全文纳入主键，避免重复行或「同一产品 + 同一拒绝原因对应两条不同挽留话术」被 REPLACE 丢行。`F09633` 主键为 `product_no`（与分表键共用，同一号码一定落在同一分表），建表 DDL 声明 `PRIMARY KEY (product_no)`；`scene` / `reason` 是分号融合的多值串，升为 `TEXT`。上游已收敛为「一个号码一行」，唯一性由数据库主键保证：同一批里重复 `product_no` 会被 `INSERT OR REPLACE` 收敛为最后一条，不再依赖上游数据契约，也不再需要灌完 stage 套后额外建非唯一索引。`F09629` 的 `business_name` 含【】内外文本，业务侧按【】内为资费名称、【】外为资费摘要拆分。
+主键口径：`op_time` 不进主键，主键列自动补 `NOT NULL`；`DROP_BEFORE_INSERT=0` 的业务按主键 `INSERT ... ON CONFLICT DO UPDATE`（upsert）覆盖最新批次，`=1` 的业务先重建表再写入。`F09635` 以 `tag_name` 为主键（在线侧查询键同）：诊断话术里出现的是 `#标签名&`，按标签名反查 `tag_id`（= IOP 的 `ITEMCODE`）才能取到 `ITEMVALUE`，写入侧与在线侧 `TABLE_PRIMARY_KEYS` 同步。**部署提示**：`CREATE TABLE IF NOT EXISTS` 不会改写已有表的主键。`F09631` / `F09632` 把话术全文纳入主键，避免重复行或「同一产品 + 同一拒绝原因对应两条不同挽留话术」被 REPLACE 丢行。`F09633` 主键为 `product_no`（与分表键共用，同一号码一定落在同一分表），建表 DDL 声明 `PRIMARY KEY (product_no)`；`scene` / `reason` 是分号融合的多值串，升为 `TEXT`。一个号码一行，唯一性由数据库主键保证：同一批里重复 `product_no` 会被 `INSERT OR REPLACE` 收敛为最后一条。`F09629` 的 `business_name` 含【】内外文本，业务侧按【】内为资费名称、【】外为资费摘要拆分。
 
 离线复跑（8 个 AVL 各 10 行样例，日期按文件名取 `20261120`）：
 
@@ -334,10 +321,10 @@ done
 
 1. `FlatColumnParser` 是唯一的 flat 解析器，商机回捞与诊断 8 张维表共用：按 UTF-8 读取（`errors="ignore"`），只去行尾换行 / BOM、保留首尾制表符与空列，按 `\t` 切分后补齐或截断到 `profile.columns` 声明的列数。所有列原样保留文本、不做数值转换；空主键判定的列下标由 `build_parser()` 按 `profile.primary_key` 换算。
 2. 控损续行：规则见第 7 节「控损（`F09591`）」条目，此处不重复。
-3. `sink/schema.py` 建表 SQL 保持表级 `PRIMARY KEY (...)` 声明形式；主键列由 `TABLE_PRIMARY_KEYS` 传入，可单列可复合，自动补 `NOT NULL`。`NO_PHYSICAL_PRIMARY_KEY` 当前为空集：`F09633` 恢复物理主键后，所有表都在 DDL 里声明主键。
-4. 单库连接的生命周期统一由 `SqliteSink._session()` 管理：非 bulk 路径（建表 / DROP 重建 / 过期清理 / 水位登记）固定只设 `PRAGMA journal_mode = WAL` 与 `PRAGMA synchronous = NORMAL`，且不累计 `stats.connections`；不再有任何按 AVL 关闭回滚日志 / fsync 的分支（见第 5 节）。bulk 路径（灌 stage / 原子切换 / 释放 old / `roll_forward_op_time()`）走 `_connect()`，再补 `cache_size = -65536` / `temp_store = MEMORY` / `busy_timeout = 30000`。事务边界仍归调用方：`commit()` 在 `with` 内显式执行；异常统一 rollback 后原样抛出，「记 `stats.errors` 后继续」还是「直接失败」由调用方是否包 `try/except` 决定，不塞进布尔参数。`_write_rows()` 是唯一例外：一轮写入要同时持有多库长连接，自行管理。写入按 `BATCH_SIZE` 分桶、逐桶满批提交。INSERT SQL 文本只在 `sink/schema.py::TableSchema.insert_sql()` 生成；`SqliteSink.__init__()` 按「表是否有物理主键 + 是否全量替换」单点推导本次的 `insert_mode`，调用方不参与拼串：无物理主键 → `plain`（纯 `INSERT`，当前没有表命中，`check_insert_mode.py` 用显式构造的替身覆盖）；有物理主键且全量替换 → `replace`（`INSERT OR REPLACE`，`F09633` 走这条，重复号码由主键收敛）；有物理主键且追加 → `upsert`（按 `TABLE_PRIMARY_KEYS` 注册主键 `INSERT ... ON CONFLICT DO UPDATE` 原地覆盖，需 SQLite >= 3.24）。`build_sink(insert_mode=...)` 仅作装配注入点；无物理主键的表指定 `replace` / `upsert` 会在 `insert_sql()` 显式报错，不静默降级。离线自检直调 `insert_sql(表名)` 不传 mode 时按表能力自行推导。
+3. `sink/schema.py` 建表 SQL 保持表级 `PRIMARY KEY (...)` 声明形式；主键列由 `TABLE_PRIMARY_KEYS` 传入，可单列可复合，自动补 `NOT NULL`。
+4. 单库连接的生命周期统一由 `SqliteSink._session()` 管理：非 bulk 路径（建表 / DROP 重建 / 过期清理 / 水位登记）固定只设 `PRAGMA journal_mode = WAL` 与 `PRAGMA synchronous = NORMAL`，且不累计 `stats.connections`。bulk 路径（灌 stage / 原子切换 / 释放 old / `roll_forward_op_time()`）走 `_connect()`，再补 `cache_size = -65536` / `temp_store = MEMORY` / `busy_timeout = 30000`。事务边界仍归调用方：`commit()` 在 `with` 内显式执行；异常统一 rollback 后原样抛出，「记 `stats.errors` 后继续」还是「直接失败」由调用方是否包 `try/except` 决定，不塞进布尔参数。`_write_rows()` 是唯一例外：一轮写入要同时持有多库长连接，自行管理。写入按 `BATCH_SIZE` 分桶、逐桶满批提交。INSERT SQL 文本只在 `sink/schema.py::TableSchema.insert_sql()` 生成；`SqliteSink.__init__()` 按是否全量替换单点推导本次的 `insert_mode`，调用方不参与拼串：全量替换 → `replace`（`INSERT OR REPLACE`，`F09633` 走这条，重复号码由主键收敛）；追加 → `upsert`（按 `TABLE_PRIMARY_KEYS` 注册主键 `INSERT ... ON CONFLICT DO UPDATE` 原地覆盖，需 SQLite >= 3.24）。`build_sink(insert_mode=...)` 仅作装配注入点；离线自检直调 `insert_sql(表名)` 不传 mode 时按 upsert 推导。
 5. 分表口径 `zlib.crc32(product_no) % NUM_TABLES`；`p_no` 为空时取 `"NULL"`（解析器已跳过空主键，属不可达分支）。
-6. 非全量替换模式下，upsert 在主键冲突时原地更新非主键列：同一主键只保留最新一条、非主键列全取本批值，不删旧行、不换 rowid、不产生 freelist 碎片；冲突目标直接用 `TABLE_PRIMARY_KEYS` 的主键元组（可为复合主键），只更新非主键列，需要 SQLite >= 3.24。`F09633` 走全量替换，stage 套带 `PRIMARY KEY (product_no)`、用 `INSERT OR REPLACE` 灌入：重复号码由数据库收敛为一条，既不需要写入侧去重，也不需要逐行 `DELETE ... WHERE EXISTS` 的索引探测，更不必灌完后再建非唯一索引。`F09591` / `F09633` 的 `BATCH_SIZE=100000` 把满批提交次数降到约 1/10，代价是 128 个分桶的行缓存峰值放大约 10 倍、单事务 WAL 更大，需按可用内存评估，必要时回退到 `30000~50000`。
+6. 非全量替换模式下，upsert 在主键冲突时原地更新非主键列：同一主键只保留最新一条、非主键列全取本批值，不删旧行、不换 rowid、不产生 freelist 碎片；冲突目标直接用 `TABLE_PRIMARY_KEYS` 的主键元组（可为复合主键），只更新非主键列，需要 SQLite >= 3.24。`F09633` 走全量替换，stage 套带 `PRIMARY KEY (product_no)`、用 `INSERT OR REPLACE` 灌入：重复号码由数据库收敛为一条，由主键唯一索引直接保证，无需写入侧去重或灌完后再建索引。`F09591` / `F09633` 的 `BATCH_SIZE=100000` 把满批提交次数降到约 1/10，代价是 128 个分桶的行缓存峰值放大约 10 倍、单事务 WAL 更大，需按可用内存评估，必要时回退到 `30000~50000`。
 
 ## 10. 拉取不变量
 

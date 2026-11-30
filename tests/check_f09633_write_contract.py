@@ -1,13 +1,13 @@
-"""F09633 写入新契约自检：product_no 唯一主键 + 分号融合 + 原子切换。
+"""F09633 写入契约自检：product_no 唯一主键 + 分号融合 + 原子切换。
 
 不打任何服务、不连 SFTP。在临时目录跑完整 ``atomic_swap`` 流程，断言：
 主键 ``(product_no,)`` / 物理 DDL 含 ``PRIMARY KEY (product_no)``、``scene``
 与 ``reason`` 为 TEXT / 写入 SQL 为 ``INSERT OR REPLACE`` / 重复号码由数据库
-收敛为一行 / 主键自带唯一索引、不再额外建 stage 索引 / 在线侧 ``reader`` 按
+收敛为一行 / 主键自带唯一索引 / 在线侧 ``reader`` 按
 ``product_no`` 命中主键索引 / 融合串按位置展开可读 / 连续两轮原子切换数据
 全量替换。
 
-用法：``python3 tests/check_f09633_write_optimization.py``
+用法：``python3 tests/check_f09633_write_contract.py``
 """
 from __future__ import annotations
 
@@ -26,8 +26,7 @@ from sftp_avl2db.avl_specs import shard_index, table_name      # noqa: E402
 from sftp_avl2db.config import load_profiles                   # noqa: E402
 from sftp_avl2db.sink import build_layout, build_sink          # noqa: E402
 from sftp_avl2db.sink.schema import TableSchema                # noqa: E402
-from sftp_avl2db.table_schemas import (                        # noqa: E402
-    TABLE_PRIMARY_KEYS, has_physical_primary_key)
+from sftp_avl2db.table_schemas import TABLE_PRIMARY_KEYS      # noqa: E402
 
 TMP = Path(tempfile.mkdtemp(prefix="f09633_write_check_"))
 FILES = ("F0963320261120000000.AVL", "F0963320261121000000.AVL")
@@ -84,10 +83,6 @@ def main():
     check("conf_user_scene 主键为 (product_no,)",
           TABLE_PRIMARY_KEYS["conf_user_scene"] == ("product_no",) and
           conf.primary_key == ("product_no",))
-    check("恢复物理主键（不再跳过 PRIMARY KEY）",
-          conf.physical_pk is True and
-          has_physical_primary_key("conf_user_scene") is True and
-          has_physical_primary_key("loss_control") is True)
     ddl = schema.create_table_sql("F09633_stage_0")
     check("stage 建表 DDL 含 PRIMARY KEY (product_no)",
           "PRIMARY KEY (product_no)" in ddl, ddl)
@@ -109,8 +104,6 @@ def main():
     rows = rows_for("2026-11-20", "A", duplicate=True)
     n = sink.write(FILES[0], rows, layout)
     check("逻辑写入行数正确", n == len(rows), f"{n} 行")
-    check("主键自带唯一索引，不再额外建 stage 索引",
-          sink.stats.stage_indexes == 0, str(sink.stats.stage_indexes))
     check("128 组 RENAME 在同一事务提交",
           sink.stats.swapped_tables == conf.num_tables,
           str(sink.stats.swapped_tables))

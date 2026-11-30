@@ -16,11 +16,9 @@ AVL_TAGID_TAGNAME = "F09635"       # TAGID_TAGNAME 标签ID-标签名（第 8 �
 # 维表沿用此口径，刻意不含分号，避免话术正文里的分号被误拆。
 MULTI_VALUE_SPLIT_RE = re.compile(r"[|｜\n]+")
 
-# F09633 专用：上游已把同一号码过去分散的多行收敛成一行，SCENE / REASON
-# 各自用分号（半角 ; / 全角 ；）融合多个值，两列按位置一一对应。
-# 兼容竖线 / 全角竖线 / 单元格内换行，便于过渡期同时读历史格式。
-# 只作用于 F09633 的 expand_user_scenes()，不会污染话术维表的拆分。
-USER_SCENE_SPLIT_RE = re.compile(r"[;；|｜\n]+")
+# F09633 专用：SCENE / REASON 各自用分号（半角 ; / 全角 ；）融合多个值，
+# 两列按位置一一对应。只作用于 expand_user_scenes()。
+USER_SCENE_SPLIT_RE = re.compile(r"[;；]+")
 
 # 用户口径：从 PRODUCT_BUSINESS 按 product_id 取 BUSINESS_NAME，按括号拆：
 # 【】内 → 资费名称，【】外 → 资费摘要。支持对照表里写的 ASCII [] 写法。

@@ -165,7 +165,7 @@ AVL_DB_SPECS: Final[Mapping[str, AvlDbSpec]] = {
                         "product_yxhuashu", ("business_type",), "op_time DESC"),
     "F09632": AvlDbSpec("F09632", "diagnosis", "diagnosis/F09632.db",
                         "product_wlhuashu", ("business_type",), "op_time DESC"),
-    # 约 7000~8000 万行、product_no 唯一；SCENE / REASON 分号融合在一行里
+    # product_no 唯一；SCENE / REASON 分号融合在一行里
     "F09633": AvlDbSpec("F09633", "diagnosis", "diagnosis/F09633.db",
                         "conf_user_scene", ("product_no",), "op_time DESC",
                         sharded=True, num_tables_env_key="F09633_NUM_TABLES"),
