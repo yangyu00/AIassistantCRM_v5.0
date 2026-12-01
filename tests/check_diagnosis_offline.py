@@ -721,10 +721,16 @@ def main():
     one_script = logic.build_output_script(
         {"retain_pairs": demo_pairs}, rng=random.Random(7))
     check("build_output_script 挽留段只输出随机一条（拒绝原因不标蓝）",
-          one_script.count('style="color:blue;"') == 0 and
           sum(text in one_script for text in ("h1", "h2", "h3")) == 1 and
           sum(f"<strong>{r}：</strong>" in one_script
               for r in ("r1", "r2", "r3")) == 1,
+          one_script)
+    check("五段标题：除【资费摘要】外四段标题标蓝",
+          one_script.count('style="color:blue;"') == 4 and
+          all(f'<strong><span style="color:blue;">【{seg}】</span></strong>'
+              in one_script for seg in
+              ("痛点诊断", "切入话术", "营销话术", "挽留话术")) and
+          '<strong>【资费摘要】</strong>' in one_script,
           one_script)
     check("交集保留全部 REASON",
           logic.intersect_scenes([("s1", "r1"), ("s2", "r2"), ("s3", "r3")],
@@ -853,7 +859,7 @@ def main():
               {FALLBACK_PID: replace(sp[FALLBACK_PID], product_name="")})
           is None)
 
-    # ⑤ 维度隔离：卖点话术四段、诊断六段，且卖点话术不做字段替换
+    # ⑤ 维度隔离：卖点话术四段、诊断五段，且卖点话术不做字段替换
     check("卖点话术输出含【切入话术】【卖点】【挽留话术】",
           sp_db is not None and
           all(f"【{seg}】" in sp_db.output_script for seg in
@@ -862,11 +868,15 @@ def main():
           sp_db is not None and
           all(f"【{seg}】" not in sp_db.output_script for seg in
               ("资费名称", "资费摘要", "痛点诊断", "营销话术")))
-    check("正常诊断对象仍是六段",
-          all(f"【{seg}】" in ProductInfoByDiagnosis(
-              PID, record).output_script
-              for seg in ("资费名称", "资费摘要", "痛点诊断", "切入话术",
-                          "营销话术", "挽留话术")))
+    diag_script = ProductInfoByDiagnosis(PID, record).output_script
+    check("正常诊断对象为五段且不再含【资费名称】",
+          all(f"【{seg}】" in diag_script for seg in
+              ("痛点诊断", "切入话术", "资费摘要", "营销话术", "挽留话术")) and
+          "【资费名称】" not in diag_script)
+    seg_pos = [diag_script.index(f"【{seg}】") for seg in
+               ("痛点诊断", "切入话术", "资费摘要", "营销话术", "挽留话术")]
+    check("诊断新顺序：痛点 → 切入 → 资费摘要 → 营销 → 挽留",
+          seg_pos == sorted(seg_pos), str(seg_pos))
     tagged_row = replace(
         sp[FALLBACK_PID],
         fallback_script="切入话术\n客户#客运个性化运营标签34&专属\n"
@@ -936,8 +946,9 @@ def main():
     print("=== 6. 业务对象拼装 ===")
     obj = ProductInfoByDiagnosis(PID, record)
     check("productName = business_name 原文", obj.product_name == BIZ_NAME, obj.product_name)
-    for label in ("资费名称", "资费摘要", "痛点诊断", "切入话术", "营销话术", "挽留话术"):
+    for label in ("痛点诊断", "切入话术", "资费摘要", "营销话术", "挽留话术"):
         check(f"output_script 含【{label}】", f"【{label}】" in obj.output_script)
+    check("output_script 不再含【资费名称】", "【资费名称】" not in obj.output_script)
     check("output_script 含实际话术内容（营销话术仍输出全部召回）",
           "营销话术A" in obj.output_script and
           "营销话术B" in obj.output_script)
@@ -946,17 +957,28 @@ def main():
           '流量放心用，月费58元</span>' in obj.output_script and
           obj.output_script.count('style="color:red;"') == 1,
           obj.output_script[:200])
-    check("诊断输出不再出现蓝色 span",
-          'style="color:blue;"' not in obj.output_script and
-          'style="color: blue;"' not in obj.output_script,
+    check("其余四段标题标蓝、资费摘要标题不加蓝",
+          obj.output_script.count('style="color:blue;"') == 4 and
+          all(f'<strong><span style="color:blue;">【{seg}】</span></strong>'
+              in obj.output_script for seg in
+              ("痛点诊断", "切入话术", "营销话术", "挽留话术")) and
+          'style="color: blue;"' not in obj.output_script and
+          '<strong><span style="color:blue;">【资费摘要】</span></strong>'
+          not in obj.output_script,
           obj.output_script[:200])
+    seg_pos = [obj.output_script.index(f"【{seg}】") for seg in
+               ("痛点诊断", "切入话术", "资费摘要", "营销话术", "挽留话术")]
+    check("五段顺序：痛点 → 切入 → 资费摘要 → 营销 → 挽留",
+          seg_pos == sorted(seg_pos), str(seg_pos))
     retain_lines = [
         f'<strong>{reason or "无"}：</strong>'
         f'{huashu or "无"}'
         for reason, huashu in (record or {}).get("retain_pairs", [])]
     check("挽留话术只随机输出召回中的一条（原因只加粗、不标蓝）",
           sum(text in obj.output_script for text in retain_lines) == 1 and
-          obj.output_script.count('style="color:blue;"') == 0,
+          all(f'<span style="color:blue;">{reason or "无"}：</span>'
+              not in obj.output_script
+              for reason, _ in (record or {}).get("retain_pairs", [])),
           obj.output_script)
     # 空值 / omit 边界：摘要为空仍整段标红（填「无」），omit 时整段不出现。
     empty_summary = logic.build_output_script({"fee_summary": ""})
@@ -1009,8 +1031,12 @@ def main():
         check("诊断 code=0", d.get("code") == "0", d.get("code"))
         check("诊断 productName", d.get("productName") == BIZ_NAME,
               str(d.get("productName")))
-        check("诊断 script 非空且含资费名称",
-              "【资费名称】" in (d.get("script") or ""))
+        check("诊断 script 非空、四段标题标蓝 / 资费摘要标红 / 无资费名称",
+              "【资费名称】" not in (d.get("script") or "") and
+              '<strong><span style="color:blue;">【痛点诊断】</span></strong>'
+              in (d.get("script") or "") and
+              '<span style="color:red;"><strong>【资费摘要】</strong>'
+              in (d.get("script") or ""))
         check("在线诊断 script 里 #标签名& 已换成 IOP ITEMVALUE",
               "值34" in (d.get("script") or "") and
               "#客运个性化运营标签34&" not in (d.get("script") or ""),

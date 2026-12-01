@@ -1,4 +1,4 @@
-"""诊断业务对象：把结构化 record 拼成 ``output_script``（固定六段）。"""
+"""诊断业务对象：把结构化 record 拼成 ``output_script``（固定五段，无资费名称段）。"""
 from __future__ import annotations
 
 from services.product_info_raw import ProductInfoBase

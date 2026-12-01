@@ -1,4 +1,4 @@
-"""诊断：8 表取数、纯逻辑、六段话术对象、口径常量。"""
+"""诊断：8 表取数、纯逻辑、五段话术对象、口径常量。"""
 _LAZY_EXPORTS = {
     "build_diagnosis_record": ("query", "build_diagnosis_record"),
     "ProductInfoByDiagnosis": ("rewrite", "ProductInfoByDiagnosis"),

@@ -202,19 +202,24 @@ def pick_retain_pair(retain_pairs, *, rng=None):
 
 
 def build_output_script(record, *, omit=(), rng=None):
-    """把 6 个输出字段拼成 HTML 话术。
+    """把 5 段输出拼成 HTML 话术（新格式：无资费名称、资费摘要排第三）。
 
+    段顺序：痛点诊断 → 切入话术 → 资费摘要 → 营销话术 → 挽留话术。
+    除【资费摘要】整段标红外，其余四段标题统一标蓝、内容保持原样。
     挽留段只输出 ``pick_retain_pair`` 从召回里随机选中的一条；痛点诊断 /
     营销话术仍输出全部召回。``rng`` 仅用于测试时固定随机源。
     """
     record = record or {}
 
     def line(label, value):
-        text = f"<strong>【{label}】</strong>{value or EMPTY_TEXT}"
+        title = f"【{label}】"
+        body = value or EMPTY_TEXT
         if label == "资费摘要":
             # 整段标红：标题与内容都包在红色 span 里（不是只红内容）。
-            return f'<span style="color:red;">{text}</span>'
-        return text
+            return f'<span style="color:red;"><strong>{title}</strong>{body}</span>'
+        # 其余段只给标题加蓝色（沿用商机 / 画像的 color:blue; 写法）。
+        return (f'<strong><span style="color:blue;">{title}</span></strong>'
+                f'{body}')
 
     pain_points = record.get("pain_points") or []
     marketing = record.get("marketing_scripts") or []
@@ -234,10 +239,9 @@ def build_output_script(record, *, omit=(), rng=None):
         retain_text = ""
 
     sections = (
-        ("资费名称", record.get("fee_name")),
-        ("资费摘要", record.get("fee_summary")),
         ("痛点诊断", pain_text),
         ("切入话术", record.get("entry_script")),
+        ("资费摘要", record.get("fee_summary")),
         ("营销话术", marketing_text),
         ("挽留话术", retain_text),
     )
