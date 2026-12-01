@@ -814,9 +814,8 @@ def main():
           sp_db is not None and
           sp_db.product_name == "【兜底套餐】兜底摘要")
 
-    # ② 场景交集为空：诊断不再返回 None、不再落到卖点话术；只取消
-    #    【痛点诊断】【切入话术】两段（整段不出现，不是输出内容为空），
-    #    其余标题内容照常输出。
+    # ② 场景交集为空：只取消【痛点诊断】【切入话术】两段（整段不出现，
+    #    不是输出内容为空），其余标题内容照常输出，诊断对象仍有效。
     fb_inter = asyncio.run(build_diagnosis_record(
         NO_INTERSECT_PID, TEL_NO_INTERSECT))
     check("场景交集为空 → 仍返回诊断 record（不再返回 None）",

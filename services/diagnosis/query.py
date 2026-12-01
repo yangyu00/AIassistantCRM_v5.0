@@ -139,12 +139,11 @@ async def build_diagnosis_record(product_id, telnum, *, custom_label_info=None):
     if not user_scene_rows or not user_pairs:
         return db_empty(AVL_CONF_USER_SCENE)
 
-    # ④ 交集：痛点诊断保留全部交集场景的 REASON。交集为空不再判定「诊断不
-    # 适用」、也不再返回 None：取消【痛点诊断】【切入话术】两段输出（整段不
-    # 出现，不是填「无」），其余段照常组装，让诊断对象继续输出 code=0。
-    # product_no 唯一后写入侧由 PRIMARY KEY 保证一行一号码，不再出现「同
-    # (product_no, scene) 重复行」；这里仍按首次出现兜底去重一次，防止融合
-    # 串里出现重复文案时【痛点诊断】输出重复内容。
+    # ④ 交集：痛点诊断保留全部交集场景的 REASON。交集为空时取消【痛点诊断】
+    # 【切入话术】两段输出（整段不出现，不是填「无」），其余段照常组装，
+    # 让诊断对象继续输出 code=0。
+    # 写入侧由 PRIMARY KEY (product_no) 保证一行一号码；这里仍按首次出现
+    # 兜底去重一次，防止融合串里出现重复文案时【痛点诊断】输出重复内容。
     matched_scenes, pain_points = intersect_scenes(user_pairs, product_scenes)
     pain_points = dedup(pain_points)
     empty_intersection = not matched_scenes

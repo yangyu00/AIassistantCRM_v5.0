@@ -232,7 +232,7 @@ def build_output_script(record, *, omit=(), rng=None):
     retain_pair = pick_retain_pair(retain, rng=rng)
     if retain_pair:
         reason, huashu = retain_pair
-        # 拒绝原因不再标蓝：只保留加粗前缀，话术正文原样输出。
+        # 拒绝原因只加粗、不标蓝；话术正文原样输出。
         retain_text = (
             f'<strong>{reason or EMPTY_TEXT}：</strong>'
             f'{huashu or EMPTY_TEXT}'
