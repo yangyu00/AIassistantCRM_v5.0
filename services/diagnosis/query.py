@@ -1,8 +1,11 @@
 """诊断取数：按「产品ID + 手机号」关联 8 张维表，产出结构化 record。
 
 本模块只认诊断自己的 8 张表，不读卖点维表、不做维表兜底：7 表关联任一
-环节失败、场景交集为空或六项输出全空时一律返回 ``None``，由
-``services/routing.py`` 继续询问与诊断平级的卖点话术模块。
+环节失败或有效输出全空时返回 ``None``，由 ``services/routing.py`` 继续
+询问与诊断平级的卖点话术模块。场景交集为空不返回 ``None``：跳过依赖交集
+场景的 F09627 / F09630，并取消【痛点诊断】【切入话术】两段输出（整段不出现，
+不是把内容填成「无」），其余段照常组装；取消的段由 record 的
+``omit_sections`` 透传给 ``ProductInfoByDiagnosis``。
 
 三类话术（切入 / 营销 / 挽留）里的 ``#标签名&`` 在此统一替换：先按标签名查
 第 8 张表 F09635（主键 tag_name）拿到 tag_id，它即 IOP 返回的 ITEMCODE，
@@ -22,6 +25,7 @@ from .constants import (
     AVL_SCENE_QRHUASHU,
     AVL_SCENE_RANK,
     AVL_TAGID_TAGNAME,
+    OMIT_SECTIONS_ON_EMPTY_INTERSECTION,
 )
 from .logic import (
     apply_tag_values,
@@ -37,8 +41,10 @@ from .logic import (
 
 # 诊断链路不适用时的原因（只写日志，不带进任何业务对象）
 MISS_REASON_DB_EMPTY = "db_empty"
-MISS_REASON_EMPTY_INTERSECTION = "empty_intersection"
 MISS_REASON_EMPTY_OUTPUT = "empty_output"
+
+# 场景交集为空不再是「不适用」，只留一行可观测日志的原因串
+NOTE_REASON_EMPTY_INTERSECTION = "empty_intersection"
 
 
 def _miss(reason):
@@ -84,7 +90,8 @@ async def _load_tag_values(tag_names, custom_label_info):
 async def build_diagnosis_record(product_id, telnum, *, custom_label_info=None):
     """只按诊断 8 表组装 record，并把话术里的标签占位符换成 IOP 值。
 
-    命中且六项输出有内容 → record dict；任一环节为空 → ``None``。诊断不消费
+    命中且有效输出有内容 → record dict；任一环节为空 → ``None``。场景交集
+    为空仍返回 record，只是带 ``omit_sections`` 取消两段输出。诊断不消费
     ``selling_points``，是否改用卖点维表话术完全由 ``routing`` 决定。
     """
     labels = custom_label_info or {}
@@ -132,36 +139,50 @@ async def build_diagnosis_record(product_id, telnum, *, custom_label_info=None):
     if not user_scene_rows or not user_pairs:
         return db_empty(AVL_CONF_USER_SCENE)
 
-    # ④ 交集：痛点诊断保留全部交集场景的 REASON；交集为空即诊断不适用
+    # ④ 交集：痛点诊断保留全部交集场景的 REASON。交集为空不再判定「诊断不
+    # 适用」、也不再返回 None：取消【痛点诊断】【切入话术】两段输出（整段不
+    # 出现，不是填「无」），其余段照常组装，让诊断对象继续输出 code=0。
     # product_no 唯一后写入侧由 PRIMARY KEY 保证一行一号码，不再出现「同
     # (product_no, scene) 重复行」；这里仍按首次出现兜底去重一次，防止融合
     # 串里出现重复文案时【痛点诊断】输出重复内容。
     matched_scenes, pain_points = intersect_scenes(user_pairs, product_scenes)
     pain_points = dedup(pain_points)
-    if not matched_scenes:
-        return _miss(MISS_REASON_EMPTY_INTERSECTION)
+    empty_intersection = not matched_scenes
+    omit_sections = (OMIT_SECTIONS_ON_EMPTY_INTERSECTION
+                     if empty_intersection else ())
+    if empty_intersection:
+        print(f"INFO:: 诊断场景交集为空（{NOTE_REASON_EMPTY_INTERSECTION}），"
+              f"取消【痛点诊断】【切入话术】两段输出，其余段照常输出",
+              flush=True)
 
-    # ⑤ 切入话术：交集场景按 RN 排优先级，取第一个能查到话术的场景
-    rank_rows = await reader.query_in(
-        AVL_SCENE_RANK, "scene", matched_scenes)
-    if not rank_rows:
-        return db_empty(AVL_SCENE_RANK)
-    ordered_scenes, ranked_set = order_scenes_by_priority(
-        matched_scenes, rank_rows)
-    qr_rows = await reader.query_in(
-        AVL_SCENE_QRHUASHU, "scene", ordered_scenes)
-    if not qr_rows:
-        return db_empty(AVL_SCENE_QRHUASHU)
-    qr_map = {
-        str(row.get("scene") or "").strip(): str(row.get("qr_huashu") or "").strip()
-        for row in qr_rows if row.get("qr_huashu")
-    }
-    top_scene = next((scene for scene in ordered_scenes if qr_map.get(scene)), None)
-    entry_script = qr_map.get(top_scene, "") if top_scene else ""
-    top_scene_source = (
-        "rank" if top_scene and top_scene in ranked_set
-        else "fallback" if top_scene else "none"
-    )
+    # ⑤ 切入话术：交集场景按 RN 排优先级，取第一个能查到话术的场景。
+    # 无交集场景可排序 / 可取话术时直接跳过 F09627 / F09630：这两张表只服务
+    # 于切入话术，不能因为「无场景」把它们判成 db_empty 再退回卖点话术模块。
+    if empty_intersection:
+        top_scene = None
+        entry_script = ""
+        top_scene_source = "none"
+    else:
+        rank_rows = await reader.query_in(
+            AVL_SCENE_RANK, "scene", matched_scenes)
+        if not rank_rows:
+            return db_empty(AVL_SCENE_RANK)
+        ordered_scenes, ranked_set = order_scenes_by_priority(
+            matched_scenes, rank_rows)
+        qr_rows = await reader.query_in(
+            AVL_SCENE_QRHUASHU, "scene", ordered_scenes)
+        if not qr_rows:
+            return db_empty(AVL_SCENE_QRHUASHU)
+        qr_map = {
+            str(row.get("scene") or "").strip(): str(row.get("qr_huashu") or "").strip()
+            for row in qr_rows if row.get("qr_huashu")
+        }
+        top_scene = next((scene for scene in ordered_scenes if qr_map.get(scene)), None)
+        entry_script = qr_map.get(top_scene, "") if top_scene else ""
+        top_scene_source = (
+            "rank" if top_scene and top_scene in ranked_set
+            else "fallback" if top_scene else "none"
+        )
 
     # ⑥ 营销话术（F09631，多行）
     yx_rows = await reader.query_many(
@@ -193,11 +214,16 @@ async def build_diagnosis_record(product_id, telnum, *, custom_label_info=None):
         "entry_script": entry_script,
         "marketing_scripts": marketing_scripts,
         "retain_pairs": retain_pairs,
+        # 场景交集为空时取消输出的两段；正常链路为空列表（固定五段）
+        "omit_sections": list(omit_sections),
     }
 
-    # 命中了产品ID 但六个输出字段全空：诊断同样不适用，避免 code=0 + 一屏「无」
-    if not any([fee_name, fee_summary, pain_points, entry_script,
-                marketing_scripts, retain_pairs]):
+    # 命中了产品ID 但仍会输出的字段全空：诊断同样不适用，避免 code=0 + 一屏
+    # 「无」。交集为空时两段已取消，判定只看剩下的段，不把被取消的段算进来。
+    output_values = [fee_summary, marketing_scripts, retain_pairs]
+    if not empty_intersection:
+        output_values = [fee_name, pain_points, entry_script] + output_values
+    if not any(output_values):
         return _miss(MISS_REASON_EMPTY_OUTPUT)
     return await finalize(record)
 

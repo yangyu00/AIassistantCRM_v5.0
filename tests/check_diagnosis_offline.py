@@ -72,9 +72,9 @@ TEL = "15054675009"                 # F09633 样例已有的手机号
 BIZ_NAME = "【五福套餐】流量放心用，月费58元"
 
 FALLBACK_PID = "202611210000000099"       # F09629 无此 ID → 诊断不适用 → 卖点话术
-NO_INTERSECT_PID = "202611210000000098"   # 有映射但场景无交集 → 诊断不适用 → 卖点话术
+NO_INTERSECT_PID = "202611210000000098"   # 有映射但场景无交集 → 诊断仍出话术、取消两段
 GOLDEN_PID = "202611210000000097"         # 带完整标签子集，用于 IOP 辅助画像 golden 比对
-TEL_NO_INTERSECT = "15000000099"          # F09633 里只有不相干场景
+TEL_NO_INTERSECT = "15000000099"          # F09633 里只有不相干场景（构造空交集）
 MATCH_IDS = ("SCENE_LABEL_0", "SCENE_LABEL_1", "SCENE_LABEL_2")
 # 「标签ID」列：既有普通标签，也有 product_info_raw.py 里硬编码特判的 ID
 SELLING_LABEL_IDS = "\n".join([
@@ -654,7 +654,7 @@ def main():
     print("=== 2. 补一组业务键自洽的数据 ===")
     append_rows("F09629", [
         ("2026-11-20", BT, PID, BIZ_NAME),
-        # 有产品映射，但该号码的用户场景与产品场景无交集 → 5b 验证兜底
+        # 有产品映射，但该号码的用户场景与产品场景无交集 → 5b 验证取消两段输出
         ("2026-11-20", BT, NO_INTERSECT_PID, "【交集空套餐】交集空摘要"),
     ])
     # 一个 product_no 一行，SCENE / REASON 用分号融合、按位置配对。
@@ -798,7 +798,7 @@ def main():
     check("未命中 F09629 → None（诊断不自行兜底，交由路由层）",
           asyncio.run(build_diagnosis_record("NO_SUCH_ID", TEL)) is None)
 
-    print("=== 5b. 诊断不适用 → 平级卖点话术（输出复现上一版） ===")
+    print("=== 5b. 诊断不适用 / 场景交集为空（取消两段输出 + 卖点话术复现上一版） ===")
 
     # ① 任一 db 查询返回空（F09629 无 FALLBACK_PID）
     fb_db = asyncio.run(build_diagnosis_record(FALLBACK_PID, TEL))
@@ -814,18 +814,48 @@ def main():
           sp_db is not None and
           sp_db.product_name == "【兜底套餐】兜底摘要")
 
-    # ② 场景交集为空：该行「兜底话术」为空、无标签命中 → 不输出切入 / 挽留
+    # ② 场景交集为空：诊断不再返回 None、不再落到卖点话术；只取消
+    #    【痛点诊断】【切入话术】两段（整段不出现，不是输出内容为空），
+    #    其余标题内容照常输出。
     fb_inter = asyncio.run(build_diagnosis_record(
         NO_INTERSECT_PID, TEL_NO_INTERSECT))
-    check("场景交集为空 → 诊断返回 None", fb_inter is None)
-    sp_inter = build_selling_point_object(NO_INTERSECT_PID, sp)
-    check("交集空 → 仍输出【卖点】，切入 / 挽留整段不出现（老版口径）",
-          sp_inter is not None and
-          "【卖点】" in sp_inter.output_script and
-          "【切入话术】" not in sp_inter.output_script and
-          "【挽留话术】" not in sp_inter.output_script,
-          sp_inter.output_script[:120] if sp_inter else "None")
-    # 可选路径：传入命中标签 → 按「匹配结果2」下标取「标签N」话术
+    check("场景交集为空 → 仍返回诊断 record（不再返回 None）",
+          fb_inter is not None)
+    check("交集空 record：无匹配场景 / 痛点 / 切入话术，标记取消两段",
+          fb_inter is not None and
+          fb_inter["matched_scenes"] == [] and
+          fb_inter["pain_points"] == [] and
+          fb_inter["entry_script"] == "" and
+          fb_inter["top_scene"] is None and
+          fb_inter["omit_sections"] == ["痛点诊断", "切入话术"] and
+          bool(fb_inter["marketing_scripts"]) and bool(fb_inter["retain_pairs"]),
+          str(fb_inter.get("omit_sections") if fb_inter else None))
+    inter_obj = ProductInfoByDiagnosis(NO_INTERSECT_PID, fb_inter or {})
+    inter_script = inter_obj.output_script
+    check("交集空 → 【痛点诊断】【切入话术】整段不出现（不是输出「无」）",
+          "【痛点诊断】" not in inter_script and
+          "【切入话术】" not in inter_script and
+          '<strong><span style="color:blue;">【痛点诊断】</span></strong>无'
+          not in inter_script and
+          '<strong><span style="color:blue;">【切入话术】</span></strong>无'
+          not in inter_script,
+          inter_script[:200])
+    check("交集空 → 其余三段照常输出且带真实内容",
+          all(f"【{seg}】" in inter_script for seg in
+              ("资费摘要", "营销话术", "挽留话术")) and
+          "交集空摘要" in inter_script and
+          "营销话术A" in inter_script,
+          inter_script[:200])
+    inter_pos = [inter_script.index(f"【{seg}】") for seg in
+                 ("资费摘要", "营销话术", "挽留话术")]
+    check("交集空 → 剩余段顺序仍为 资费摘要 → 营销话术 → 挽留话术",
+          inter_pos == sorted(inter_pos), str(inter_pos))
+    check("交集空 → 路由仍返回诊断对象（不再落卖点话术 / code=2）",
+          isinstance(asyncio.run(build_product_object(
+              NO_INTERSECT_PID, TEL_NO_INTERSECT,
+              custom_label_info={}, selling_points=sp)),
+              ProductInfoByDiagnosis))
+    # 平级卖点模块的独立行为（与诊断解耦）：命中标签 → 按「匹配结果2」下标取话术
     sp_hit = build_selling_point_object(
         NO_INTERSECT_PID, sp,
         custom_label_info={MATCH_IDS[0]: ("场景标签0", "是")})

@@ -42,4 +42,9 @@ SMALLER_RN_HIGHER_PRIORITY = True
 # 无 RN 的交集场景按原顺序补位，取第一个能查到切入话术的场景。
 ALLOW_ENTRY_SCRIPT_FALLBACK = True
 
+# 场景交集为空时不再判定「诊断不适用」，而是取消下列两段的输出：整段不出现，
+# 不是把内容填成「无」；其余段（资费摘要 / 营销话术 / 挽留话术）照常输出。
+# 段名必须与 logic.build_output_script() 里的 sections 标题逐字一致。
+OMIT_SECTIONS_ON_EMPTY_INTERSECTION = ("痛点诊断", "切入话术")
+
 EMPTY_TEXT = "无"                  # 空值占位

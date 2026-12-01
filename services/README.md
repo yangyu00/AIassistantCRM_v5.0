@@ -50,12 +50,12 @@
 |---|---|---|---|
 | 1 | 商机回捞 3 个 ID：`202608041615335173/172/174` → `F09554/F09555/F09556` | `reader.query(avl, telnum)` | `ProductInfoByOpportunityRecall` |
 | 2 | 控损 1 个 ID：`202609180955095402` → `F09591`，命中即返回 | `reader.query(avl, telnum)` | `ProductInfoByLossControl` |
-| 3 | 诊断（由 `F09629` 动态命中，无静态 ID 白名单） | `diagnosis.build_diagnosis_record()`：8 表（7 表关联 + `F09635` 标签反查）；任一环节为空返回 `None` | `ProductInfoByDiagnosis` |
+| 3 | 诊断（由 `F09629` 动态命中，无静态 ID 白名单） | `diagnosis.build_diagnosis_record()`：8 表（7 表关联 + `F09635` 标签反查）；任一环节为空返回 `None`；场景交集为空仍返回 record、取消两段输出 | `ProductInfoByDiagnosis` |
 | 4 | 诊断返回 `None`（或前面都没命中） | `selling_point_script.build_selling_point_object(product_id, selling_points, custom_label_info, label_name_mapping)`：只消费维表一行 + 请求级 IOP 返回 + 标签显示名映射 | `ProductInfoBySellingPoint` |
 | 5 | 其余 | — | `ProductInfoRaw`（兜底，`code: "2"`） |
 
 - 业务库未就绪（`reader.query` 返回 `{}`）时按空记录出话术：商机仍输出四段（各段填「无」），控损输出「无历史话术记录」，都不落到诊断 / 卖点话术 / 兜底，也不抛 500。
-- 诊断不维护静态映射：`F09629`（`DIM_MARKET_PRODUCT_BUSINESS_ONCE`）本身即「产品ID → 策略 / 产品」映射表。**诊断只认自己的 8 张表**：7 表关联任一为空、场景交集为空、六项输出全空时返回 `None` 并打一行 WARNING，由路由层继续询问平级的卖点话术模块，诊断自己不拼任何维表话术。
+- 诊断不维护静态映射：`F09629`（`DIM_MARKET_PRODUCT_BUSINESS_ONCE`）本身即「产品ID → 策略 / 产品」映射表。**诊断只认自己的 8 张表**：7 表关联任一为空、有效输出全空时返回 `None` 并打一行 WARNING，由路由层继续询问平级的卖点话术模块，诊断自己不拼任何维表话术。**场景交集为空不返回 `None`**：跳过 F09627 / F09630，把【痛点诊断】【切入话术】两段整段取消（连「无」都不输出），其余三段照常输出，仍 `code: "0"`、不落兜底。
 - 卖点话术模块只按 `product_id` 取维表一行：**维表里没有该 `product_id`，或有该行但 `product_name` 为空**时返回 `None`，才落第 5 类 `code: "2"`（边界见第 6 节）。
 - `product_id → AVL 前缀` 的两张静态表在 `routing.py` 唯一维护；`reader` 只按 `db_config` 声明的 `{project}/{AVL}.db` 定位。
 - `selling_points` 由 `main.py` 在循环外调一次 `dimensions.load_selling_points()` 批量查回，只透传给对象工厂，不参与路由判定；诊断分支只收 `custom_label_info`，卖点话术分支收维表行 + `custom_label_info` + `label_name_mapping`（见第 7 节）。
@@ -142,10 +142,10 @@
 
 | 文件 | 职责 |
 |---|---|
-| `constants.py` | 8 个 AVL 前缀、多值分隔符、括号正则、标签占位符正则、RN 方向、切入话术降级开关 |
-| `logic.py` | 纯函数零 I/O：括号拆分、多值拆分、按位置配对、场景交集、优先级排序、标签占位符收集 / 替换（`collect_tag_names` / `replace_tag_placeholders` / `apply_tag_values`）、HTML 拼装（`build_output_script()`，诊断固定五段） |
-| `query.py` | `build_diagnosis_record(product_id, telnum, *, custom_label_info)`，async，7 表关联 + 第 8 张表 F09635 反查 + IOP 值替换；任一环节为空返回 `None`，不读维表、不拼兜底。不 import IOP，标签由编排层注入 |
-| `rewrite.py` | `ProductInfoByDiagnosis`，把 record 拼成固定五段 `output_script` |
+| `constants.py` | 8 个 AVL 前缀、多值分隔符、括号正则、标签占位符正则、RN 方向、切入话术降级开关、交集为空时取消的段（`OMIT_SECTIONS_ON_EMPTY_INTERSECTION`） |
+| `logic.py` | 纯函数零 I/O：括号拆分、多值拆分、按位置配对、场景交集、优先级排序、标签占位符收集 / 替换（`collect_tag_names` / `replace_tag_placeholders` / `apply_tag_values`）、HTML 拼装（`build_output_script()`，诊断默认五段，`omit` 里的段整段不出现） |
+| `query.py` | `build_diagnosis_record(product_id, telnum, *, custom_label_info)`，async，7 表关联 + 第 8 张表 F09635 反查 + IOP 值替换；任一环节为空返回 `None`，不读维表、不拼兜底；**场景交集为空不返回 `None`**，跳过 F09627 / F09630 并在 record 里写 `omit_sections`。不 import IOP，标签由编排层注入 |
+| `rewrite.py` | `ProductInfoByDiagnosis`，把 record 拼成 `output_script`（正常五段；交集为空时按 `omit_sections` 整段取消两段） |
 
 **诊断不消费 `selling_points`，也不导出任何兜底话术符号。**
 
@@ -154,24 +154,25 @@
 1. `F09629` 按 `product_id` 取 `BUSINESS_NAME` / `BUSINESS_TYPE`；`BUSINESS_NAME` 按【】内外拆成资费名称 / 资费摘要。
 2. `F09628` 按 `business_type` 取产品场景集合（多行）。
 3. `F09633` 按 `product_no`（标量，同时是分表键与唯一主键）取唯一一行，该行的 `SCENE` / `REASON` 是分号融合的多值串，由 `expand_user_scenes()` 按位置展开成 `(scene, reason)` 列表。
-4. 用户场景 ∩ 产品场景，保留全部交集场景的 `REASON` 作为痛点诊断。
-5. 交集场景按 `F09627` 的 RN 排优先级（默认 RN 越小优先级越高），取第一个能取到 `F09630` 切入话术的场景；`ALLOW_ENTRY_SCRIPT_FALLBACK` 开启时允许无 RN 的交集场景按原顺序补位。
+4. 用户场景 ∩ 产品场景，保留全部交集场景的 `REASON` 作为痛点诊断。**交集为空不再返回 `None`**：打一行 INFO，标记取消【痛点诊断】【切入话术】两段，继续第 6 / 7 步组装 record。
+5. 交集场景按 `F09627` 的 RN 排优先级（默认 RN 越小优先级越高），取第一个能取到 `F09630` 切入话术的场景；`ALLOW_ENTRY_SCRIPT_FALLBACK` 开启时允许无 RN 的交集场景按原顺序补位。**交集为空时直接跳过 F09627 / F09630**（这两张表只服务于切入话术），不把它们判成 `db_empty`。
 6. `F09631` 按 `business_type` 取营销话术（多行，去重）。
 7. `F09632` 取 `reject_reason` / `wl_huashu`，多值按位置配对成挽留话术列表。
 
 **话术标签值替换（只作用于成功 record）**：`collect_tag_names()` 从「切入话术 / 营销话术 / 挽留话术（拒绝原因 + 话术）」里收集 `#标签名&`，去重后一次 `query_many(F09635, where={"tag_name": [...]})` 拿到 `{标签名: tag_id}`；`tag_id` 即 IOP 的 `ITEMCODE`，用 `custom_label_info[tag_id]` 的 `[ITEMNAME, ITEMVALUE]` 取 `ITEMVALUE`，再由 `apply_tag_values()` 写回 record 的三个话术字段。标签名未登记、ITEMCODE 不存在、`ITEMVALUE` 为 `None` 或 IOP 整体降级 `{}` 时，该占位符原样保留，不静默吞掉。`F09635` 主键与在线查询键均为 `tag_name`，与写入侧声明一致。
 
-正常链路输出五段固定、顺序为 `【痛点诊断 / 切入话术 / 资费摘要 / 营销话术 / 挽留话术】`（已取消【资费名称】段），空值填「无」；除【资费摘要】整段标红外，其余四段标题统一标蓝、内容不变。`F09629.BUSINESS_NAME` 仍按【】内外拆出资费名称 / 资费摘要，前者只留在 record 里供命中判定与日志，不拼进 `output_script`。
+正常链路输出五段固定、顺序为 `【痛点诊断 / 切入话术 / 资费摘要 / 营销话术 / 挽留话术】`（已取消【资费名称】段），空值填「无」；除【资费摘要】整段标红外，其余四段标题统一标蓝、内容不变。`F09629.BUSINESS_NAME` 仍按【】内外拆出资费名称 / 资费摘要，前者只留在 record 里供命中判定与日志，不拼进 `output_script`。**场景交集为空时只输出后三段**：【痛点诊断】【切入话术】整段不出现（不是填「无」），其余标题内容原样输出，诊断对象仍 `code: "0"`。
 
 #### 诊断不适用（返回 `None`，由路由衔接平级模块）
 
 | 条件 | 日志原因 |
 |---|---|
 | 7 个查询任一返回空（或提取出的有效值为空） | `db_empty:{AVL}` |
-| 场景交集为空 | `empty_intersection` |
-| 六项输出全空 | `empty_output` |
+| 有效输出全空（交集为空时只看未被取消的段） | `empty_output` |
 
 `query.py` 的统一出口 `_miss(reason)` 打一行 WARNING 后返回 `None`；原因只进日志，不带进任何业务对象。`routing.build_product_object()` 收到 `None` 后继续第 4 步，交给 `selling_point_script.build_selling_point_object()`。因此「诊断失败」与「卖点话术怎么拼」彻底解耦：改维表抽取字段 / 组合方式不会动到诊断代码，改 8 表口径也不会动到卖点话术代码。
+
+**场景交集为空不属于「诊断不适用」**：不返回 `None`、不进兜底，只打一行 INFO（`empty_intersection`），把 `omit_sections = ("痛点诊断", "切入话术")` 放进 record，由 `ProductInfoByDiagnosis` 传给 `build_output_script(omit=...)` 整段剔除这两段；【资费摘要】【营销话术】【挽留话术】及其标签占位符替换照常。
 
 ### 6.2 卖点维表话术（`services/selling_point_script/`）：与诊断平级
 
@@ -228,6 +229,7 @@
 | `TAG_PLACEHOLDER_RE` | `#([^#&]+)&`（`#` 开头、`&` 结尾包裹标签名；中间不含 `#` / `&`，避免跨占位符贪婪匹配） |
 | `SMALLER_RN_HIGHER_PRIORITY` | `True`（RN 越小优先级越高） |
 | `ALLOW_ENTRY_SCRIPT_FALLBACK` | `True`（允许无 RN 的交集场景按原顺序补位） |
+| `OMIT_SECTIONS_ON_EMPTY_INTERSECTION` | `("痛点诊断", "切入话术")`（场景交集为空时整段取消输出的两段，段名与 `build_output_script()` 标题逐字一致） |
 | `EMPTY_TEXT` | `无` |
 
 以下正则放在表格外以免与 Markdown 列分隔符冲突：
@@ -246,7 +248,7 @@
 - `order_scenes_by_priority(scenes, rank_rows)`：`rn` 只能 `int()` 成功才入 ranks；排序键有 RN 为 `(0, rn, index)`、无 RN 为 `(1, 0, index)`；`allow_fallback=False` 时才过滤掉无 RN 场景。返回 `(ordered, ranked_set)`。
 - `expand_retain_pairs(rows)`：按位置配对后**只收 `huashu` 非空**的 `(拒绝原因, 挽留话术)`。
 - `pick_retain_pair(retain_pairs, *, rng=None)`：`retain_pairs` 空 → `None`；否则随机返回一条 `(拒绝原因, 挽留话术)`，按「条」抽取、不拆开配对；`rng` 可注入 `random.Random(seed)` 复现，缺省走全局 `random`。
-- `build_output_script(record, *, omit=(), rng=None)`：五段固定顺序 `痛点诊断 → 切入话术 → 资费摘要 → 营销话术 → 挽留话术`（无资费名称段），段间 `<br>` 连接；`line(label, value)` 对【资费摘要】返回 `<span style="color:red;"><strong>【资费摘要】</strong>{value or 无}</span>`（标题 + 内容一起标红），其余四段返回 `<strong><span style="color:blue;">【{label}】</span></strong>{value or 无}`（只标题标蓝）；痛点 / 营销为多行 `<br>` 拼接；**挽留段只输出 `pick_retain_pair` 随机选中的一条**，单行 `<strong>{reason or 无}：</strong>{huashu or 无}`（拒绝原因只加粗、**不标蓝**），空召回 → 空段；`omit` 中的段整段不出现。诊断对象调用时不传 `omit`，固定五段。
+- `build_output_script(record, *, omit=(), rng=None)`：五段固定顺序 `痛点诊断 → 切入话术 → 资费摘要 → 营销话术 → 挽留话术`（无资费名称段），段间 `<br>` 连接；`line(label, value)` 对【资费摘要】返回 `<span style="color:red;"><strong>【资费摘要】</strong>{value or 无}</span>`（标题 + 内容一起标红），其余四段返回 `<strong><span style="color:blue;">【{label}】</span></strong>{value or 无}`（只标题标蓝）；痛点 / 营销为多行 `<br>` 拼接；**挽留段只输出 `pick_retain_pair` 随机选中的一条**，单行 `<strong>{reason or 无}：</strong>{huashu or 无}`（拒绝原因只加粗、**不标蓝**），空召回 → 空段；`omit` 中的段整段不出现。诊断对象正常链路不传 `omit`（固定五段）；场景交集为空时传入【痛点诊断】【切入话术】，两段整段不出现（不填「无」），其余段照常。
 
 **7 表关联的精确调用（`diagnosis/query.py`）**
 
@@ -257,12 +259,12 @@
 | 1 | `query_many(F09629, where={"product_id": product_id}, limit=1)` | `db_empty:F09629` |
 | 2 | `query_many(F09628, where={"business_type": business_type})` → `dedup(scene)` | `db_empty:F09628` |
 | 3 | `query_many(F09633, where={"product_no": telnum})` → 唯一一行 → `expand_user_scenes`（分号融合按位置展开） | `db_empty:F09633` |
-| 4 | `intersect_scenes(user_pairs, product_scenes)` → `dedup(pain_points)` | 交集为空 → `empty_intersection`；痛点文案按首次出现去重 |
+| 4 | `intersect_scenes(user_pairs, product_scenes)` → `dedup(pain_points)` | 交集为空 → 打一行 INFO、标记取消【痛点诊断】【切入话术】两段，继续组装 record；痛点文案按首次出现去重 |
 | 5 | `query_in(F09627, "scene", matched_scenes)` → `order_scenes_by_priority` → `query_in(F09630, "scene", ordered_scenes)`；`qr_map` 只收 `qr_huashu` 非空；`top_scene` 取 `ordered_scenes` 里第一个能查到话术的场景，`top_scene_source` ∈ `rank` / `fallback` / `none` | 任一查询结果为空 → `db_empty:F09627` / `db_empty:F09630` |
 | 6 | `query_many(F09631, where={"business_type": business_type})` → `extract_scripts` | `db_empty:F09631` |
 | 7 | `query_many(F09632, where={"business_type": business_type})` → `expand_retain_pairs` | `db_empty:F09632` |
 
-record 字段固定为 `product_id / telnum / business_name / business_type / fee_name / fee_summary / product_scenes / user_scenes / matched_scenes / pain_points / top_scene / top_scene_source / entry_script / marketing_scripts / retain_pairs`。`pain_points` 在主链路已按首次出现去重（上游同键重复行的兜底）。输出字段 `fee_name, fee_summary, pain_points, entry_script, marketing_scripts, retain_pairs` 全空时 → `empty_output`、返回 `None`（`fee_name` 仍拆出供判定与日志，但不再拼进 `output_script`）。`retain_pairs` 始终保留 F09632 的全量召回（标签替换对全集生效、日志也打印全集），「随机输出一条」只发生在 `build_output_script` 的拼装阶段。
+record 字段固定为 `product_id / telnum / business_name / business_type / fee_name / fee_summary / product_scenes / user_scenes / matched_scenes / pain_points / top_scene / top_scene_source / entry_script / marketing_scripts / retain_pairs / omit_sections`。`pain_points` 在主链路已按首次出现去重（上游同键重复行的兜底）。正常链路 `omit_sections` 为 `[]`，判定集合为 `fee_name, fee_summary, pain_points, entry_script, marketing_scripts, retain_pairs`，全空时 → `empty_output`、返回 `None`；场景交集为空时 `omit_sections = ["痛点诊断", "切入话术"]`，判定只看仍会输出的 `fee_summary, marketing_scripts, retain_pairs`（`fee_name` 仍拆出供判定与日志，但不再拼进 `output_script`）。`retain_pairs` 始终保留 F09632 的全量召回（标签替换对全集生效、日志也打印全集），「随机输出一条」只发生在 `build_output_script` 的拼装阶段。
 
 **卖点话术格式转换（`selling_point_script/logic.py`）**
 
@@ -301,7 +303,8 @@ record 字段固定为 `product_id / telnum / business_name / business_type / fe
 | 业务库缺失 / 查询异常 | `reader` 返回 `{}` / `[]`；商机 / 控损按空记录出话术（仍 `code: "0"`），诊断返回 `None` → 卖点话术模块，API 不 500 |
 | 分表 AVL 的 `where` 缺标量 `product_no` | `reader` 返回 `[]`（不广播、不抛异常） |
 | `F09633` 分表数改动但未重灌全量 | 号码落到其它分表查不到 → 诊断返回 `None` → 卖点话术模块 |
-| 诊断 7 个查询任一为空 / 交集为空 / 六项全空 | 诊断返回 `None`；路由改问平级的卖点话术模块，按上一版格式输出（辅助画像 / 切入 / 卖点 / 挽留），`code: "0"` |
+| 诊断 7 个查询任一为空 / 有效输出全空 | 诊断返回 `None`；路由改问平级的卖点话术模块，按上一版格式输出（辅助画像 / 切入 / 卖点 / 挽留），`code: "0"` |
+| 场景交集为空 | 诊断仍返回对象（`code: "0"`），整段取消【痛点诊断】【切入话术】，【资费摘要】【营销话术】【挽留话术】照常输出，不进兜底 |
 | 维表里没有该 `product_id`，或该行产品名称为空 | 卖点话术模块返回 `None` → 落 `ProductInfoRaw`（`code: "2"`） |
 | 卖点话术原文为空 /「匹配结果2」为空 | 「匹配结果2」为空时仅当「兜底话术」为空且「标签0」非空才回退「标签0」原文输出兜底组，其余情况切入 / 挽留段整段不出现、只留【卖点】；不填「无」，不回退其它「标签N」 |
 | IOP 标签失败 | `main.py` 降级 `{}` 注入；商机画像为空，诊断三类话术里的 `#标签名&` 原样保留；卖点话术辅助画像为空、场景不命中 → 用「兜底话术」，输出结构不变 |
@@ -360,7 +363,7 @@ return "\n".join(lines).strip().replace("\n", "<br>")
 
 **诊断（`diagnosis/rewrite.py` + `diagnosis/logic.py`）**
 
-`ProductInfoByDiagnosis` 令 `product_name = record.get("business_name") or ""`（只可能是 `F09629.BUSINESS_NAME` 原文），`output_script = build_output_script(record)`，固定五段、不传 `omit`。五段的 `line()` 模板、除【资费摘要】外四段标题标蓝、多行 `<br>` 拼接、资费摘要整段标红与挽留拒绝原因只加粗不标蓝见第 6.3 节。
+`ProductInfoByDiagnosis` 令 `product_name = record.get("business_name") or ""`（只可能是 `F09629.BUSINESS_NAME` 原文），`output_script = build_output_script(record, omit=record.get("omit_sections") or ())`：正常链路 `omit_sections` 为空 → 固定五段；场景交集为空时传入【痛点诊断】【切入话术】→ 两段整段不出现（不填「无」），其余三段照常输出。五段的 `line()` 模板、除【资费摘要】外四段标题标蓝、多行 `<br>` 拼接、资费摘要整段标红与挽留拒绝原因只加粗不标蓝见第 6.3 节。
 
 **卖点维表话术（`selling_point_script/logic.py`）**
 

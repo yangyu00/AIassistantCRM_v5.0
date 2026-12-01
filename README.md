@@ -148,13 +148,13 @@ python -c "from app_config import load_config; print(load_config())"   # 查看�
 |---|---|---|---|
 | 1 | `202608041615335173` / `172` / `174`（商机回捞，映射 `F09554/F09555/F09556`） | `reader.query(avl, telnum)` 单条 | `ProductInfoByOpportunityRecall` |
 | 2 | `202609180955095402`（控损，映射 `F09591`） | `reader.query(avl, telnum)` 单条，命中即返回 | `ProductInfoByLossControl` |
-| 3 | 诊断（由 `F09629` 动态命中，无静态 product_id 映射） | `diagnosis.build_diagnosis_record()`：8 表（7 表关联 + `F09635` 标签反查），任一环节为空返回 `None` | `ProductInfoByDiagnosis` |
+| 3 | 诊断（由 `F09629` 动态命中，无静态 product_id 映射） | `diagnosis.build_diagnosis_record()`：8 表（7 表关联 + `F09635` 标签反查），任一环节为空返回 `None`；**场景交集为空不返回 `None`，改为取消两段输出** | `ProductInfoByDiagnosis` |
 | 4 | 诊断返回 `None`（或前面均未命中） | `selling_point_script.build_selling_point_object()`：只消费 `selling_points` 一行 | `ProductInfoBySellingPoint` |
 | 5 | 其余全部 | — | `ProductInfoRaw`（`code: "2"`） |
 
 - `product_id → AVL 前缀` 的两张静态表集中在 `services/routing.py`；`reader.py` 只认 AVL 前缀，不知道产品 ID。
 - 商机 / 控损命中即返回；`reader.query` 返回 `{}` 时按空记录出话术，不落到诊断 / 卖点话术 / 兜底。
-- 诊断的 `F09629`（`DIM_MARKET_PRODUCT_BUSINESS_ONCE`）本身即「产品ID → 策略 / 产品」映射表；诊断只认自己的 8 张表，任一查询空、场景交集为空或六项输出全空时返回 `None`，由路由继续问平级的卖点话术模块，诊断自己不拼维表话术。卖点话术只消费维表一行，**维表中无该 `product_id`，或有该行但 `product_name`（产品名称）为空时**工厂返回 `None`，才落第 5 类（`code: "2"`）。边界实现见 `services/selling_point_script/logic.py::extract_selling_point_fields()`。
+- 诊断的 `F09629`（`DIM_MARKET_PRODUCT_BUSINESS_ONCE`）本身即「产品ID → 策略 / 产品」映射表；诊断只认自己的 8 张表，任一查询空或有效输出全空时返回 `None`，由路由继续问平级的卖点话术模块，诊断自己不拼维表话术。**场景交集为空不返回 `None`**：跳过 F09627 / F09630，整段取消【痛点诊断】【切入话术】（不是填「无」），【资费摘要】【营销话术】【挽留话术】照常输出，仍 `code: "0"`、不进兜底。卖点话术只消费维表一行，**维表中无该 `product_id`，或有该行但 `product_name`（产品名称）为空时**工厂返回 `None`，才落第 5 类（`code: "2"`）。边界实现见 `services/selling_point_script/logic.py::extract_selling_point_fields()`。
 - `selling_points` 不参与路由判定，只作为数据透传给对象工厂；诊断分支只收 `custom_label_info`，卖点话术分支收 `selling_points` + `custom_label_info` + `label_name_mapping`。
 
 ## 8. 业务话术规则
@@ -163,7 +163,7 @@ python -c "from app_config import load_config; print(load_config())"   # 查看�
 |---|---|---|
 | 商机回捞 | 四段【通话总结 / 用户需求 / 已推荐政策 / 拒绝原因】HTML | 记录缺失 / 空值填「无」；末尾按需追加【辅助画像】 |
 | 控损 | `strategy_name` 自定义标签转 HTML | 无记录输出「无历史话术记录」；大模块之间保留空行（`<br><br>`），如「一、客户诊断」与「二、挽留策略」 |
-| 诊断 | 五段【痛点诊断 / 切入话术 / 资费摘要 / 营销话术 / 挽留话术】HTML | 空值填「无」；**【资费摘要】整段标红（标题 + 内容）**、其余四段标题标蓝（`<strong><span style="color:blue;">【标题】</span></strong>`，内容不变）、**挽留话术的拒绝原因不标蓝（只加粗）**；`F09629.BUSINESS_NAME` 仍按【】内外拆出资费名称 / 资费摘要（同时支持 ASCII `[]`），资费名称只进 record 供命中判定与日志、不再输出；只认 8 张表；**【挽留话术】只从 F09632 召回的「拒绝原因 + 挽留话术」里随机输出一条**（按配对整条抽，不拆开），痛点诊断输出全部召回的 REASON 并按首次出现去重（上游同键重复行的兜底），营销话术仍输出全部召回 |
+| 诊断 | 五段【痛点诊断 / 切入话术 / 资费摘要 / 营销话术 / 挽留话术】HTML | 空值填「无」；**【资费摘要】整段标红（标题 + 内容）**、其余四段标题标蓝（`<strong><span style="color:blue;">【标题】</span></strong>`，内容不变）、**挽留话术的拒绝原因不标蓝（只加粗）**；`F09629.BUSINESS_NAME` 仍按【】内外拆出资费名称 / 资费摘要（同时支持 ASCII `[]`），资费名称只进 record 供命中判定与日志、不再输出；只认 8 张表；**【挽留话术】只从 F09632 召回的「拒绝原因 + 挽留话术」里随机输出一条**（按配对整条抽，不拆开），痛点诊断输出全部召回的 REASON 并按首次出现去重（上游同键重复行的兜底），营销话术仍输出全部召回；**场景交集为空时整段取消【痛点诊断】【切入话术】两段（不是输出内容为空），其余三段照常输出** |
 | 卖点维表话术 | 四段【辅助画像 / 切入话术 / 卖点 / 挽留话术】，空段整段不出现 | 与诊断平级的独立业务，不读诊断 8 表；**输出格式逐字符复现上一版 `ProductInfoRewrite` 的 HTML 形状，唯一差异是出口把全部换行转成 `<br>`**：段间 / 段内真实换行在 `build_output_script()` 末尾统一转 `<br>`（与商机 / 控损一致，最终不含 `\n`）、`【xxx】` 包 `<strong>`、切入 / 挽留前缀蓝色 span、卖点首段标红 + 标题加粗。db 列 → 段：「产品名称」→ 响应 `productName`；「生成话术」→【卖点】；「兜底话术」→【切入话术】/【挽留话术】；「匹配结果2」为空时仅当「兜底话术」为空且「标签0」非空才回退输出兜底组，否则不输出切入 / 挽留；「标签ID」+ IOP 返回 + `label_name_mapping` →【辅助画像】，IOP 命中「匹配结果2」里的 ID 时改用对应「标签N」话术；不做 `#标签名&` 字段替换 |
 
 - 诊断标签替换：切入 / 营销 / 挽留三段话术里的 `#标签名&`（如 `#客运个性化运营标签34&`）统一替换——按标签名查第 8 张表 `F09635`（主键 `tag_name`）得 `tag_id`，它即 IOP 返回的 `ITEMCODE`，用该 ITEMCODE 对应的 `ITEMVALUE` 替换整个占位符；**只作用于诊断成功 record**。卖点话术模块的原文不存在待替换字段，不收集、不替换、逐字符输出。标签名未登记、`ITEMCODE` 不存在、`ITEMVALUE` 为 `None` 或 IOP 降级 `{}` 时诊断里的占位符原样保留。挽留段的随机选取只发生在输出拼装阶段：`retain_pairs` 仍是全量召回，标签替换对全集生效，被选中的那条一定已完成替换。
@@ -188,7 +188,8 @@ python -c "from app_config import load_config; print(load_config())"   # 查看�
 |---|---|
 | 业务库缺失 / AVL 未注册 / 查询异常 | `reader` 返回 `{}` / `[]`；商机 / 控损按空记录出话术（仍 `code: "0"`），诊断返回 `None` → 卖点话术模块，API 不 500 |
 | 分表 AVL 的 `where` 缺标量 `product_no` | 定位不到分表，返回 `[]`，不广播、不抛异常 |
-| 诊断 7 表关联任一为空 / 场景交集为空 / 六项输出全空 | 诊断返回 `None`；路由改问平级的卖点话术模块，按上一版格式输出（辅助画像 / 切入 / 卖点 / 挽留），`code: "0"` |
+| 诊断 7 表关联任一为空 / 有效输出全空 | 诊断返回 `None`；路由改问平级的卖点话术模块，按上一版格式输出（辅助画像 / 切入 / 卖点 / 挽留），`code: "0"` |
+| 场景交集为空 | 诊断仍返回对象（`code: "0"`），整段取消【痛点诊断】【切入话术】两段，【资费摘要】【营销话术】【挽留话术】照常输出，**不进入兜底** |
 | 维表中无该 `product_id` 或产品名称为空 | 卖点话术工厂返回 `None`，落 `ProductInfoRaw`（`code: "2"`） |
 | 卖点话术原文为空 /「匹配结果2」为空 | 「匹配结果2」为空时仅当「兜底话术」为空且「标签0」非空才回退「标签0」原文输出兜底组，其余情况切入 / 挽留段整段不出现、只留【卖点】；不填「无」，不回退其它「标签N」 |
 | 卖点维表库缺失 / 列漂移 / 查询异常 | `dimensions` 降级 `{}`，商机辅助画像为空，卖点话术无行可用 → `code: "2"`，其余话术段照常；`label_name_mapping` 表缺失同样降级 `{}`，辅助画像直接用 IOP 原名 |
