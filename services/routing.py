@@ -43,6 +43,27 @@ BUSINESS_OBJECT_TYPES = (
     ProductInfoBySellingPoint,
 )
 
+# 分业务调用量的业务 key：与 call_stat/business.py::BUSINESS_KEYS 是同一套口径的
+# 两份声明（路由侧定归属、统计侧定列），改动必须同步。顺序与五类路由一致。
+BUSINESS_KEY_BY_TYPE = (
+    (ProductInfoByOpportunityRecall, "opportunity_recall"),
+    (ProductInfoByLossControl, "loss_control"),
+    (ProductInfoByDiagnosis, "diagnosis"),
+    (ProductInfoBySellingPoint, "selling_point"),
+)
+
+
+def business_key_of(product_obj):
+    """按产品对象类型返回统计用的业务 key；兜底 / 未知对象一律 ``raw``。
+
+    与 ``main.py`` 判定 ``code`` 用的是同一组 isinstance，不会出现
+    「code=0 但记到 raw」的错位。
+    """
+    for cls, key in BUSINESS_KEY_BY_TYPE:
+        if isinstance(product_obj, cls):
+            return key
+    return "raw"
+
 
 async def build_product_object(product_id, telnum, *, custom_label_info,
                                selling_points, label_name_mapping=None):
@@ -82,6 +103,7 @@ async def build_product_object(product_id, telnum, *, custom_label_info,
 
 __all__ = [
     "need_labels", "build_product_object", "BUSINESS_OBJECT_TYPES",
+    "BUSINESS_KEY_BY_TYPE", "business_key_of",
     "OPPORTUNITY_RECALL_AVLS", "LOSS_CONTROL_AVLS",
     "OPPORTUNITY_RECALL_PRODUCT_IDS", "LOSS_CONTROL_PRODUCT_IDS",
 ]

@@ -28,6 +28,8 @@ _LAZY_EXPORTS = {
     "need_labels": ("routing", "need_labels"),
     "build_product_object": ("routing", "build_product_object"),
     "BUSINESS_OBJECT_TYPES": ("routing", "BUSINESS_OBJECT_TYPES"),
+    "BUSINESS_KEY_BY_TYPE": ("routing", "BUSINESS_KEY_BY_TYPE"),
+    "business_key_of": ("routing", "business_key_of"),
     "OPPORTUNITY_RECALL_AVLS": ("routing", "OPPORTUNITY_RECALL_AVLS"),
     "LOSS_CONTROL_AVLS": ("routing", "LOSS_CONTROL_AVLS"),
     "OPPORTUNITY_RECALL_PRODUCT_IDS": (
@@ -73,6 +75,7 @@ __all__ = [
     "ProductInfoByDiagnosis", "build_diagnosis_record",
     "ProductInfoBySellingPoint", "build_selling_point_object",
     "need_labels", "build_product_object", "BUSINESS_OBJECT_TYPES",
+    "BUSINESS_KEY_BY_TYPE", "business_key_of",
     "OPPORTUNITY_RECALL_AVLS", "LOSS_CONTROL_AVLS",
     "OPPORTUNITY_RECALL_PRODUCT_IDS", "LOSS_CONTROL_PRODUCT_IDS",
 ]

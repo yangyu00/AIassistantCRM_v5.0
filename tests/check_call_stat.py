@@ -78,16 +78,32 @@ def main(argv=None) -> int:
     if rc:
         return rc
 
-    # 4) 四组非法参数：date/month 必须且只能提供一个，且格式严格
+    # 4) 五组非法参数：date/month 必须且只能提供一个，且格式严格；business 也校验格式
     invalid_cases = [
         ("两个参数都不传", {}, "res_code=1，提示必须提供其中一个参数"),
         ("同时传 date 和 month", {"date": date_str, "month": month_str},
          "res_code=1，提示两个参数只能给一个"),
         ("日期格式不补零", {"date": "2026-1-6"}, "res_code=1，日期非法"),
         ("月份越界", {"month": "2026-13"}, "res_code=1，月份非法"),
+        ("business 含非法字符", {"date": date_str, "business": "BAD KEY!"},
+         "res_code=1，business 非法"),
     ]
     for label, params, expect in invalid_cases:
         rc = get(params, "非法参数：" + label, expect)
+        if rc:
+            return rc
+
+    # 5) 分业务维度：不传 business 时看 byBusiness，传了只看该业务
+    business_cases = [
+        ("单日·全部分业务", {"date": date_str},
+         "result.callCount 为总量，result.byBusiness 含 5 个业务 key 且值非负"),
+        ("单日·只看诊断", {"date": date_str, "business": "diagnosis"},
+         "result.business 回显 diagnosis，callCount 只统计该业务"),
+        ("整月·只看兜底", {"month": month_str, "business": "raw"},
+         "result.business 回显 raw，days 每天 callCount 只统计兜底命中"),
+    ]
+    for label, params, expect in business_cases:
+        rc = get(params, label, expect)
         if rc:
             return rc
 

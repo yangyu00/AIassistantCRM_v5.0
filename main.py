@@ -6,9 +6,12 @@ from fastapi import FastAPI
 from pydantic import BaseModel, Field, field_validator
 
 from IOP import IOPClient
-from call_stat import startup, flush, count_call_middleware, build_router
+from call_stat import (
+    startup, flush, count_call_middleware, build_router, record_business_call,
+)
 from services import (
-    BUSINESS_OBJECT_TYPES, build_product_object, dimensions, need_labels,
+    BUSINESS_OBJECT_TYPES, build_product_object, business_key_of, dimensions,
+    need_labels,
 )
 from src.exceptions import telnumError, productIdError, register_errors_handlers
 from src.log_util import my_log, configure_logging
@@ -37,7 +40,7 @@ iop_client = IOPClient(logger=my_log)
 async def lifespan(app: FastAPI):
     """启动时恢复调用量基数并创建 IOP 会话，关闭时收尾。"""
     base = startup()
-    my_log.info(f"调用量统计已恢复：当天已累计 {base} 次（重启后继续计数）")
+    my_log.info(f"调用量统计已恢复：当天总访问 {base} 次（重启后继续计数；分业务基数同步恢复）")
     await iop_client.start()
     try:
         yield
@@ -180,6 +183,14 @@ async def marketAssistant(args: Args):
     allScripts = []
     for product_obj in product_obj_list:
         my_log.info(product_obj)
+        # 分业务调用量：按五类路由最终命中的对象类型埋点，一个 productId 计一次。
+        # 与下面判定 code 用的是同一组 isinstance；兜底对象单独记到 raw。
+        # 统计是旁路：只在内存累加（达到阈值才落库），任何异常都只记日志，
+        # 绝不阻断话术响应。
+        try:
+            record_business_call(business_key_of(product_obj))
+        except Exception as e:
+            my_log.error(f"分业务调用量统计旁路失败: {e}")
         if isinstance(product_obj, BUSINESS_OBJECT_TYPES):
             allScripts.append(
                 {"productId": product_obj.product_id, "productName": product_obj.product_name,

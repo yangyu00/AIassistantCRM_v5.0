@@ -10,9 +10,22 @@ from .config import warn
 TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS call_sum (
     date       TEXT    PRIMARY KEY,              -- 日期，格式: YYYY-MM-DD
-    call_count INTEGER NOT NULL DEFAULT 0        -- 当日调用量
+    call_count INTEGER NOT NULL DEFAULT 0        -- 当日调用量（所有 HTTP 访问）
 )
 """
+
+# 分业务：一天 × 一个业务 key 一行。总量表 call_sum 保持原结构、原语义不变，
+# 老版本进程读同一个库只会看到 call_sum，不受新表影响。
+BUSINESS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS call_business_sum (
+    date       TEXT    NOT NULL,                -- 日期，格式: YYYY-MM-DD
+    business   TEXT    NOT NULL,                -- 业务 key，见 business.BUSINESS_KEYS
+    call_count INTEGER NOT NULL DEFAULT 0,      -- 当日该业务命中的 productId 次数
+    PRIMARY KEY (date, business)
+)
+"""
+
+_SCHEMA_SQLS = (TABLE_SQL, BUSINESS_TABLE_SQL)
 
 _RETRIES = 4
 _BACKOFF = 0.03
@@ -38,7 +51,8 @@ def _open(db_path, memory_journal: bool = False):
         conn = sqlite3.connect(str(db_path))
         if memory_journal:
             conn.execute("PRAGMA journal_mode=MEMORY")
-        conn.execute(TABLE_SQL)
+        for sql in _SCHEMA_SQLS:
+            conn.execute(sql)
         return conn
     except Exception:
         _close(conn)
@@ -59,7 +73,7 @@ def connect(db_path, *, force_memory_journal: bool = False):
 
 
 def read_day(db_path, date_str) -> int:
-    """读单日已落库量。"""
+    """读单日已落库总量。"""
     conn = None
     try:
         conn = connect(db_path)
@@ -74,7 +88,7 @@ def read_day(db_path, date_str) -> int:
 
 
 def add_delta(db_path, date_str, delta) -> bool:
-    """把增量累加进 SQLite。"""
+    """把总量增量累加进 SQLite。"""
     if not delta:
         return True
     last_error = None
@@ -109,7 +123,7 @@ def add_delta(db_path, date_str, delta) -> bool:
 
 
 def read_month(db_path, month) -> dict:
-    """整月已落库量。"""
+    """整月已落库总量。"""
     conn = None
     try:
         conn = connect(db_path)
@@ -119,6 +133,85 @@ def read_month(db_path, month) -> dict:
         return dict(rows)
     except Exception as e:
         warn(f"调用量月查询读取失败，按 0 处理: {e}")
+        return {}
+    finally:
+        _close(conn)
+
+
+# ===== 分业务 =====
+
+def read_day_business(db_path, date_str) -> dict:
+    """读单日各业务已落库量，返回 ``{business: count}``。"""
+    conn = None
+    try:
+        conn = connect(db_path)
+        rows = conn.execute(
+            "SELECT business, call_count FROM call_business_sum WHERE date = ?",
+            (date_str,)).fetchall()
+        return dict(rows)
+    except Exception as e:
+        warn(f"分业务调用量读取失败，按 0 处理: {e}")
+        return {}
+    finally:
+        _close(conn)
+
+
+def add_business_delta(db_path, date_str, deltas) -> bool:
+    """把一天内多个业务的增量在一个事务里累加进 SQLite。
+
+    ``deltas`` 为 ``{business: delta}``；全部成功才 commit，失败不丢增量
+    （调用方保留 pending 下轮重试），不会重复累加。
+    """
+    deltas = {k: int(v) for k, v in (deltas or {}).items() if v}
+    if not deltas:
+        return True
+    last_error = None
+    use_memory_journal = False
+    for _ in range(_RETRIES):
+        conn = None
+        committed = False
+        try:
+            conn = connect(db_path, force_memory_journal=use_memory_journal)
+            conn.execute("BEGIN IMMEDIATE")
+            for business, delta in deltas.items():
+                cur = conn.execute(
+                    "UPDATE call_business_sum SET call_count = call_count + ? "
+                    "WHERE date = ? AND business = ?",
+                    (delta, date_str, business))
+                if cur.rowcount == 0:
+                    conn.execute(
+                        "INSERT INTO call_business_sum(date, business, call_count) "
+                        "VALUES (?, ?, ?)",
+                        (date_str, business, delta))
+            conn.commit()
+            committed = True
+            return True
+        except Exception as e:
+            last_error = e
+            if committed:
+                return True
+            use_memory_journal = True
+            time.sleep(_BACKOFF)
+        finally:
+            _close(conn)
+    warn(f"分业务调用量落库失败（保留 {sum(deltas.values())} 次待重试）: {last_error}")
+    return False
+
+
+def read_month_business(db_path, month) -> dict:
+    """整月各业务已落库量，返回 ``{date: {business: count}}``。"""
+    conn = None
+    try:
+        conn = connect(db_path)
+        rows = conn.execute(
+            "SELECT date, business, call_count FROM call_business_sum "
+            "WHERE substr(date, 1, 7) = ?", (month,)).fetchall()
+        out = {}
+        for date_str, business, count in rows:
+            out.setdefault(date_str, {})[business] = count
+        return out
+    except Exception as e:
+        warn(f"分业务调用量月查询读取失败，按 0 处理: {e}")
         return {}
     finally:
         _close(conn)

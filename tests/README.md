@@ -25,7 +25,7 @@ export CRM_SMOKE_BASE_URL=http://10.0.0.5:8989
 |---|---|---|
 | `check_online_api.py` | `POST /api/speechQryService` | 主链路：耗时、完整响应、逐条话术的 `code` 与长度。可传号码和多个产品 ID |
 | `check_param_validation.py` | `POST /api/speechQryService` | 手机号 / 产品 ID 的非法入参，期望 `res_code=1`；附一组正常请求做对照 |
-| `check_call_stat.py` | `GET /api/callStat` | 单日、整月、连续两次查询（计数规则）、4 组非法参数 |
+| `check_call_stat.py` | `GET /api/callStat` | 单日、整月、连续两次查询（计数规则）、5 组非法参数、分业务全量 / 单业务筛选 / 整月筛选 |
 | `check_iop_direct.py` | IOP 上游（不经在线服务） | 单独查标签画像并打印 IOP 侧日志与降级 `status`，用来区分「上游挂了」还是「在线编排有问题」 |
 | `check_iop_token_raw.py` | IOP token 端点（只读 `.env` + 一次真实请求） | 抓 token 原始响应，确认 `expires_in` 字段名 / 值 / 单位是秒还是毫秒或时间戳，并给出本地 `ttl` 换算；凭据不打印 |
 | `check_iop_offline.py` | 不打任何服务（FakeTransport + aiohttp stub） | IOP 修复全量离线自检：有效期换算与别名 / 缺字段日志、token 失效自动重刷与重试一次、普通业务失败不误重刷、续期失败保留旧 token、冷却期短路、降级状态码、启动预热与后台续期、向后兼容入口；另覆盖**标签查询瞬时故障重试**（`99990060 / System is busy` 连两次繁忙第 3 次成功、全失败次数封顶、`ok_empty` / 确定性错误 / 开关关闭不误重试、HTTP 503 / 网络异常重试、与 token 失效自愈协同、`main.py` 仍只调一次门面），结论 `ALL PASS` |
@@ -94,7 +94,7 @@ python tests/check_loss_control_rollover.py
 
 ## 4. 副作用与注意
 
-- 凡是经过在线服务的请求（包括 `GET /api/callStat` 自己）都会被 `count_call_middleware` 计数，跑完当天 `callCount` 会涨。
+- 凡是经过在线服务的请求（包括 `GET /api/callStat` 自己）都会被 `count_call_middleware` 计入总量，跑完当天 `callCount` 会涨；分业务维度只统计 `POST /api/speechQryService` 里每个 `productId` 命中的业务对象，统计 GET 自己与参数校验失败都不计入。
 - GET 查询计数在 `finally` 阶段，某次查询返回的 `callCount` 不含它自己；连续两次查询时第二次会把第一次算进去。
 - `check_iop_direct.py` 会真实刷新 token、消耗上游调用，不经过在线服务也不计调用量。
 - 在线冒烟脚本只打印，不写文件；服务侧日志照常落在项目根 `log/`。
