@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from typing import List
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from pydantic import BaseModel, Field, field_validator
 
 from IOP import IOPClient
@@ -137,7 +137,9 @@ class IopLabelProvider:
 
 
 @app.post(MARKET_ASSISTANT_URL)
-async def marketAssistant(args: Args):
+async def marketAssistant(args: Args, request: Request):
+    # 记录原始请求体（含多个 productId 的明文），写入 log/INFO_*.log
+    my_log.info(f"原始请求 | body={(await request.body()).decode('utf-8', 'replace')}")
     # 标签提供者按请求创建：标签属于单个手机号，不能放在模块级或 app.state
     # 缓存，否则会把上一个用户的标签带给下一个用户且不会报错
     label_provider = IopLabelProvider(args.telnum)
