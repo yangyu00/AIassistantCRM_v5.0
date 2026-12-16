@@ -4,7 +4,7 @@
 # 构建：docker build -t aiassistantcrm:v5.0 .
 # 运行（默认只起在线 API，适合本地联调）：
 #   docker run -d --name crm -p 8989:8989 aiassistantcrm:v5.0
-# 运行（起 12 个 AVL 写入进程 + 维表轮询 + 在线 API，共 14 个进程）：
+# 运行（起 12 个 AVL 写入进程 + 维表轮询 + 每日 AVL 导出 + 在线 API，共 15 个进程）：
 #   docker run -d --name crm -p 8989:8989 aiassistantcrm:v5.0 full
 #
 # 整目录挂载（推荐：改代码 / 改 .env 不用重建镜像，runtime 与 log 落宿主机）：
@@ -39,12 +39,13 @@ COPY . .
 # 项目各组件只认包内 .env、不读系统环境变量；这里用仓库自带的 .env.example
 # 初始化默认配置，并预生成维表库，让镜像开箱即可响应请求。
 RUN set -eu; \
-    for d in IOP call_stat services sftp_avl2db; do \
+    for d in IOP call_stat services sftp_avl2db req_log; do \
         [ -f "$d/.env" ] || cp "$d/.env.example" "$d/.env"; \
     done; \
     [ -f .env ] || printf 'CRM_PORT=8989\n' > .env; \
     mkdir -p log/startup \
              call_stat/runtime call_stat/runtime/export \
+             req_log/runtime req_log/runtime/export \
              local_excel2db/runtime/sqlite_db local_excel2db/runtime/state local_excel2db/runtime/log \
              sftp_avl2db/runtime/sqlite_db sftp_avl2db/runtime/local_files \
              sftp_avl2db/runtime/state sftp_avl2db/runtime/log; \

@@ -8,8 +8,10 @@
 !sftp_avl2db/.env
 !call_stat/.env
 !services/.env
+!req_log/.env
 !IOP/.env.example
 !sftp_avl2db/.env.example
+!req_log/.env.example
 
 # ===== 运行时产出（写入进程生成，在线侧只读）=====
 sftp_avl2db/runtime/*
@@ -18,6 +20,8 @@ local_excel2db/runtime/*
 !local_excel2db/runtime/.gitkeep
 call_stat/runtime/*
 !call_stat/runtime/.gitkeep
+req_log/runtime/*
+!req_log/runtime/.gitkeep
 log/
 *.db
 *.db-journal

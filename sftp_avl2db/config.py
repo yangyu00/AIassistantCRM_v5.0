@@ -156,7 +156,28 @@ class TaskProfileConfig:
         return self.state_dir / f"{self.name}.lock"
 
 
-# 唯一入口
+def _sftp_from(v: dict[str, str]) -> SftpConfig:
+    """SFTP 公共 5 键的唯一装配点（拉取侧与回传侧共用）。"""
+    return SftpConfig(
+        host=_str(v, "SFTP_HOST"),
+        port=_int(v, "SFTP_PORT"),
+        username=_str(v, "SFTP_USERNAME"),
+        remote_path=_str(v, "SFTP_REMOTE_PATH"),
+        password=_str(v, "SFTP_PASSWORD"),
+    )
+
+
+def load_sftp_config(*, env_path=None) -> SftpConfig:
+    """上传侧复用同一份 SFTP 配置的唯一入口（只读 5 个公共键）。
+
+    ``load_profiles()`` 仍是入库任务配置的唯一入口；本函数只给「把文件回传到
+    ``SFTP_REMOTE_PATH`` 现有目录」的模块使用，不装配 12 个 AVL 的 profile，
+    也不要求 ``<AVL>_*`` 那些键存在。缺任一键同样 fail-fast。
+    """
+    return _sftp_from(_read_env(Path(env_path) if env_path is not None else ENV_PATH))
+
+
+# 入库任务配置的唯一入口
 def load_profiles(runtime_dir=None) -> dict[str, TaskProfileConfig]:
     """读包内 ``.env``、按 AVL 装配、跑契约校验，返回冻结的 profile 表。"""
     from .avl_specs import spec_of, validate_specs
@@ -165,13 +186,7 @@ def load_profiles(runtime_dir=None) -> dict[str, TaskProfileConfig]:
     v = _read_env(ENV_PATH)
     root = Path(runtime_dir) if runtime_dir is not None else RUNTIME_DIR
 
-    sftp = SftpConfig(
-        host=_str(v, "SFTP_HOST"),
-        port=_int(v, "SFTP_PORT"),
-        username=_str(v, "SFTP_USERNAME"),
-        remote_path=_str(v, "SFTP_REMOTE_PATH"),
-        password=_str(v, "SFTP_PASSWORD"),
-    )
+    sftp = _sftp_from(v)
 
     # 全量替换模式：全局键打底，<AVL>_DROP_BEFORE_INSERT 可选覆盖。
     global_drop = _flag(v, "AVL_DROP_BEFORE_INSERT")

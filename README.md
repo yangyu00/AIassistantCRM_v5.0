@@ -10,16 +10,18 @@
 | 写入侧 | `python -m local_excel2db` | 1 | 轮询项目根 `excels/*.xlsx` → `dimensions.db` |
 | 在线侧 | `python main.py` | 1 | FastAPI 在线 API（默认 `0.0.0.0:8989`，端口由项目根 `.env` 的 `CRM_PORT` 配置），只读业务库与维表，按 `product_id` 拼话术 |
 | 在线侧模块 | `call_stat/` | 0（进程内） | HTTP 访问按天计**总量**，主链路每个 `productId` 按命中的业务类型计**分业务量**，缓冲落 `call_stat/runtime/call_sum.db`（两张表） |
+| 在线侧模块 | `req_log/collector.py` | 0（进程内） | 请求采集：一次请求按 `productId` 拆成 N 条，**每天一张** `req_log_YYYYMMDD` 表落 `req_log/runtime/req_log.db`，最多保留 30 天 |
+| 导出侧 | `python -m req_log` | 1 | 每日 01:00 把前一天全量采集日志导出为 `WA0636<yyyyMMdd>000000.AVL`，经 SFTP 回传到配置文件中现有的目录 |
 
-部署时 14 个进程都要起。业务与计数数据的写入边界是：在线进程只写 `call_stat/runtime/call_sum.db`（`call_sum` 总量 + `call_business_sum` 分业务），业务库与维表均由写入侧独立维护；此外在线进程启动时会由 `configure_logging()` 在项目根 `log/` 下写 `INFO_YYYY-MM-DD.log` / `ERROR_YYYY-MM-DD.log`（按天轮转、保留 7 天），这是日志产物，不参与业务数据流。各包配置与运行时产物按 `__file__` 锚在包目录内，与启动 CWD 无关。
+部署时 15 个进程都要起。业务与计数数据的写入边界是：在线进程只写 `call_stat/runtime/call_sum.db`（`call_sum` 总量 + `call_business_sum` 分业务）与 `req_log/runtime/req_log.db`（请求采集日志，按天分表），业务库与维表均由写入侧独立维护；此外在线进程启动时会由 `configure_logging()` 在项目根 `log/` 下写 `INFO_YYYY-MM-DD.log` / `ERROR_YYYY-MM-DD.log`（按天轮转、保留 7 天），这是日志产物，不参与业务数据流。各包配置与运行时产物按 `__file__` 锚在包目录内，与启动 CWD 无关。
 
 依赖清单与安装命令见 [`requirements.txt`](requirements.txt)（`python -m pip install -r requirements.txt`）：Python 3.10+；在线侧 `fastapi>=0.100 / uvicorn / pydantic>=2 / aiohttp / loguru`；写入侧同样需要 `loguru`（`sftp_avl2db/task_logging.py` 的 `TaskLogger` 默认实现，缺它 `python -m sftp_avl2db` 会直接抛 `RuntimeError`、退出码 2），另有 `paramiko`（SFTP）、`openpyxl`（xlsx）、`portalocker`（可选）、`requests`（冒烟脚本）。
 
 **仅支持 Linux / Unix**：两个写入侧进程都依赖 `fcntl` 文件锁（`local_excel2db/watcher.py` 在拿锁时导入；`sftp_avl2db/state.py` 优先用 `portalocker`，缺失时回落到 `fcntl`），部署前先确认目标平台。
 
-`import` 边界并非所有包一致：`sftp_avl2db / local_excel2db / call_stat / services` 四个包根零 I/O、零第三方依赖，靠 `__getattr__` 延迟导出，第三方库在入口函数内延迟加载；但 `IOP` 包根在 `__init__.py` 顶层链式导入 `transport / token / client`，三者模块顶层 `import aiohttp`，因此 `import IOP` 必须先装 `aiohttp`（配置仍只在构造 `IOPClient()` 时才读）；`src/log_util.py` 顶层 `from loguru import logger`、`src/exceptions.py` 顶层 `from fastapi import ...`，二者同样在 import 期就要第三方库。
+`import` 边界并非所有包一致：`sftp_avl2db / local_excel2db / call_stat / req_log / services` 五个包根零 I/O、零第三方依赖，靠 `__getattr__` 延迟导出，第三方库在入口函数内延迟加载；但 `IOP` 包根在 `__init__.py` 顶层链式导入 `transport / token / client`，三者模块顶层 `import aiohttp`，因此 `import IOP` 必须先装 `aiohttp`（配置仍只在构造 `IOPClient()` 时才读）；`src/log_util.py` 顶层 `from loguru import logger`、`src/exceptions.py` 顶层 `from fastapi import ...`，二者同样在 import 期就要第三方库。
 
-**时区口径（运行约束）**：调用量按天计数（`call_stat/counter.py` 用 `datetime.date.today()`）、写入侧当天文件探测 /「昨天 + 今天」兜底与 `op_time` 过期清理（`sftp_avl2db/runner.py` 默认用 `datetime.now`，可注入 `now`）、在线日志按天轮转（`src/log_util.py` 用 `time.strftime` + `rotation="00:00"`）都取进程本地时间。容器镜像在 `Dockerfile` 设 `TZ=Asia/Shanghai`；venv / 裸机部署未设时区，需保证宿主机本地时区与上游 AVL 文件名日期口径一致，否则跨天计数、拉取窗口与日志切分会偏移。
+**时区口径（运行约束）**：调用量按天计数（`call_stat/counter.py` 用 `datetime.date.today()`）、写入侧当天文件探测 /「昨天 + 今天」兜底与 `op_time` 过期清理（`sftp_avl2db/runner.py` 默认用 `datetime.now`，可注入 `now`）、请求采集日志的 `op_time` / `req_time` 与每日 01:00 导出（`req_log`，文件名日期 = 数据日）、在线日志按天轮转（`src/log_util.py` 用 `time.strftime` + `rotation="00:00"`）都取进程本地时间。容器镜像在 `Dockerfile` 设 `TZ=Asia/Shanghai`；venv / 裸机部署未设时区，需保证宿主机本地时区与上游 AVL 文件名日期口径一致，否则跨天计数、拉取窗口与日志切分会偏移。
 
 ## 2. 目录结构
 
@@ -32,6 +34,7 @@
 | `sftp_avl2db/` | 写入侧：SFTP AVL → SQLite 业务库 |
 | `local_excel2db/` | 写入侧：Excel 维表 → SQLite `dimensions.db` |
 | `call_stat/` | 调用量统计模块（配置、代码、产物均在包内） |
+| `req_log/` | 请求采集日志（按天分表、最多 30 天）与每日 01:00 的 `WA0636` AVL 导出 / SFTP 回传（配置、代码、产物均在包内） |
 | `excels/` | `local_excel2db` 唯一输入目录（随仓库提交） |
 | `io_samples/` | AVL / IOP 响应 / xlsx 格式样例，仅用于离线复跑与格式对照 |
 | `tests/` | 手工冒烟与离线自检脚本（非 pytest 单元测试） |
@@ -48,8 +51,13 @@ excels/*.xlsx ──> local_excel2db ──> runtime/sqlite_db/dimensions.db ─
 IOP 上游 ──> IOPClient（进程级共享）──> 请求级标签 ────────────────────┘        ▲
                                                           services/dimensions.py ─┘（每请求 2 次 mode=ro 连接：selling_points + label_name_mapping）
 
-main.py ──> call_stat/runtime/call_sum.db（在线进程唯一业务写入：call_sum 总量 + call_business_sum 分业务）
+main.py ──> call_stat/runtime/call_sum.db（在线进程旁路写入：call_sum 总量 + call_business_sum 分业务）
+main.py ──> req_log/runtime/req_log.db（在线进程旁路写入：一次请求 N 行，按天一张 req_log_YYYYMMDD 表）
 main.py ──> log/INFO_*.log、log/ERROR_*.log（在线进程日志写入，非业务数据）
+
+python -m req_log（每日 01:00）──> 读 req_log_YYYYMMDD 前一天全量
+        ──> req_log/runtime/export/WA0636<yyyyMMdd>000000.AVL（无题头、5 字段 tab 分隔）
+        ──> SFTP put 到 sftp_avl2db/.env 现有的 SFTP_REMOTE_PATH 目录
 ```
 
 物理布局约定：
@@ -68,6 +76,8 @@ main.py ──> log/INFO_*.log、log/ERROR_*.log（在线进程日志写入，�
 | IOP 客户端 | `IOP/.env`（键表见 `IOP/README.md` 第 4 节） | `IOPConfig.load()` | 回落 `config.py` 内置默认值 |
 | SFTP 写入 | `sftp_avl2db/.env`（68 必需键 + 8 个可选 `<AVL>_DROP_BEFORE_INSERT` 覆盖键） | `load_profiles()` | 缺任一必需键直接 fail-fast |
 | 调用量统计 | `call_stat/.env`（4 键；业务 key 为代码常量，不进配置） | `load_config()` | 缺文件告警；缺键静默回落 `config.py` 内置默认值，仅显式写了非法值才告警 |
+| 请求采集 / 每日导出 | `req_log/.env`（6 键：库名、导出目录、保留天数、导出小时、AVL 前缀、空文件开关） | `load_config()` | 缺文件告警；缺键静默回落内置默认值，仅显式写了非法值才告警 |
+| AVL 回传 SFTP | `sftp_avl2db/.env` 的公共 5 键（与拉取任务同一份） | `load_sftp_config()` | 缺任一键 fail-fast；上传目录即现有 `SFTP_REMOTE_PATH`，不新增路径配置 |
 | 在线读取 | `services/.env`（7 键） | `db_config.load()` | 回落 `db_config.py` 代码内默认值 |
 | 维表写入 | `local_excel2db/registry.json` | `load_registry()` | 配置损坏退出码 2 |
 | 在线服务 | 项目根 `.env` | `app_config.resolve_port()`（内部调 `load_config()`） | 端口键 `CRM_PORT`，默认 `8989`；`LOG_DIR`、`MARKET_ASSISTANT_URL` 仍是 `main.py` 顶部常量，端口非法时启动 fail-fast |
@@ -79,6 +89,7 @@ main.py ──> log/INFO_*.log、log/ERROR_*.log（在线进程日志写入，�
 - `IOP/.env`：`IOP_TOKEN_HOST/PORT/ID/SECRET`、`IOP_CUSTINFO_HOST/PORT/VERSION/TYPE`、`IOP_TIMEOUT_TOTAL/CONNECT/SOCK_READ`、`IOP_RETRY_MAX_ATTEMPTS/BACKOFF_BASE/BACKOFF_FACTOR/BACKOFF_MAX/COOLDOWN`、`IOP_LIFETIME_DEFAULT_EXPIRES_IN/REFRESH_BUFFER/MIN_LIFETIME/MAX_EXPIRES_IN`、`IOP_LABELS_RETRY_ENABLED/MAX_ATTEMPTS/CODES/KEYWORDS`（标签查询遇「系统繁忙」等瞬时故障时，在一次业务调用内有限次重试，退避复用 `IOP_RETRY_BACKOFF_*`）。
 - `services/.env`：`AVL_DB_ROOT`、`DIMENSIONS_DB`、`LOSS_CONTROL_NUM_TABLES`、`F09633_NUM_TABLES`，以及按业务分别配置的新鲜度窗口 `OPPORTUNITY_RECALL_FRESHNESS_WINDOW_DAYS`（默认 `2`）、`LOSS_CONTROL_FRESHNESS_WINDOW_DAYS`（默认 `2`）、`DIAGNOSIS_FRESHNESS_WINDOW_DAYS`（默认 `0`，关闭过滤）。
 - `call_stat/.env`：`CALL_STAT_FLUSH_THRESHOLD`（默认 100）、`CALL_STAT_QUERY_PATH`（默认 `/api/callStat`）、`CALL_STAT_DB_FILENAME`（默认 `call_sum.db`）、`CALL_STAT_EXPORT_DIRNAME`（默认 `export`）。本次新增的分业务统计**不新增配置键**：五类业务 key 由 `call_stat/business.py::BUSINESS_KEYS` 与 `services/routing.py::BUSINESS_KEY_BY_TYPE` 两份声明同步维护，详见 [`call_stat/Readme.md`](call_stat/Readme.md) 第 1 节。
+- `req_log/.env`：`REQ_LOG_DB_FILENAME`（默认 `req_log.db`）、`REQ_LOG_EXPORT_DIRNAME`（`export`）、`REQ_LOG_RETENTION_DAYS`（`30`）、`REQ_LOG_EXPORT_HOUR`（`1`）、`REQ_LOG_AVL_PREFIX`（`WA0636`）、`REQ_LOG_SKIP_EMPTY_EXPORT`（`0`）。SFTP 上传不在这里配：复用 `sftp_avl2db/.env` 的 `SFTP_REMOTE_PATH` 现有目录，详见 [`req_log/README.md`](req_log/README.md) 第 3、5、7 节。
 - `sftp_avl2db/.env`：SFTP 公共 5 项 + 全局模式开关 `AVL_DROP_BEFORE_INSERT`（`0` 关闭 / `1` 开启；开启后写入最新 AVL 前按 AVL 重建目标表，其中分表且开启的 `F09633` 走双套表原子切换而非 DROP，见第 3 节；可用 `<AVL>_DROP_BEFORE_INSERT` 覆盖）+ 每个 AVL 的 `<AVL>_BATCH_SIZE / _DATA_EXPIRE_DAYS / _LOCAL_FILE_EXPIRE_DAYS / _POLL_INTERVAL_SECONDS / _PURGE_CYCLE_DAYS`，分表 AVL 另加 `<AVL>_NUM_TABLES`；无项目级键。诊断 8 张表的 `_DATA_EXPIRE_DAYS` 统一为 `365`，商机 / 控损仍为 `3`。所有 AVL 的写入连接固定 `WAL + synchronous=NORMAL`，原子切换事务完整可回滚；详见 `sftp_avl2db/README.md` 第 5 节。
 
 **在线服务端口**：唯一来源是**项目根 `.env`** 的 `CRM_PORT`（默认 `8989`），由 `app_config.resolve_port()`（内部调 `load_config()`）解析。`main.py` 的 `FASTAPI_CONFIG["port"]` 与 `start_project.sh` 打印的地址都取这一份值，改端口只改这一行、重启进程即生效，不必改代码；与其它包的 `.env` 一样，不读系统环境变量。
@@ -101,10 +112,11 @@ python -c "from app_config import load_config; print(load_config())"   # 查看�
 请求体（`Args` / `ProductIds`，pydantic 模型）：
 
 ```json
-{"sceneId": "", "telnum": "15020868271", "productId": [{"id": "202608041615335173"}]}
+{"sceneId": "", "telnum": "15020868271", "staffid": "S001", "productId": [{"id": "202608041615335173"}]}
 ```
 
 - `telnum`：非空、11 位数字；`productId`：非空数组，每项 `id` 非空。
+- `staffid`（CRM 工号，可选）：**允许不传、传 `null`、传 `""`**，三者统一归一为空串，不参与任何入参校验、也不会触发 `RequestValidationError`；只在请求采集日志里作为 `staffid` 字段落库。非空值原样采集（不做格式 / 长度校验）。
 - 违反校验统一返回 HTTP 200，分三类，处理器都注册在 `src/exceptions.py::register_errors_handlers()`：
   - `telnumError` → `{"res_code": 1, "res_desc": "电话号输入不正确", "result": ""}`
   - `productIdError` → `{"res_code": 1, "res_desc": "产品ID输入不正确", "result": ""}`
@@ -133,13 +145,28 @@ python -c "from app_config import load_config; print(load_config())"   # 查看�
 - 该 GET 自身也计入总量，但计数在 `finally` 阶段，本次返回值不含本次请求；它不产生分业务计数。
 - 完整示例与平滑升级说明见 [`call_stat/Readme.md`](call_stat/Readme.md) 第 8 节。
 
+### 请求采集与每日 AVL 回传（旁路，不改变上述响应契约）
+
+每次进入 `POST /api/speechQryService` 编排的请求，旁路采集
+`op_time, req_time, staffid, product_no, strategy_id` 五个字段；**一个请求中
+`productId` 列表有 3 个 id 就写 3 条记录**，`product_no` 是入参手机号
+`telnum`，`strategy_id` 是列表里的每一个 `id`。采集失败只记日志，响应不变。
+
+每日凌晨 1 点，独立进程把**前一天的全量**采集日志导出成
+`WA0636<yyyyMMdd>000000.AVL`（`yyyyMMdd` 为数据日，即前一天），无题头、
+5 字段按上述顺序以 tab 分隔，`op_time` 为 `yyyy-mm-dd`、`req_time` 为
+`yyyy-mm-dd HH:MM:SS`，再经 SFTP 传到 `sftp_avl2db/.env` 里现有的
+`SFTP_REMOTE_PATH` 目录。存储采用**每天新建一张表**（最多 30 天）而非单表，
+选型对比与待业务确认项见 [`req_log/README.md`](req_log/README.md) 第 3 节。
+
 ## 6. 请求编排（`main.py::marketAssistant`）
 
 1. 模块级创建唯一 `IOPClient(logger=my_log)`（注入在线进程文件日志，不注入则 IOP 失败全静默）；FastAPI `lifespan` 的 startup / shutdown 分别 `await iop_client.start()` / `await iop_client.aclose()`。`start()` 会尽力预热 token 并启动后台续期任务，`aclose()` 取消该任务；预热超时不阻塞服务启动。startup 还先调 `call_stat.startup()` 建表并恢复当天已落库基数（打 INFO 日志），shutdown 在 `finally` 里调 `call_stat.flush()` 补齐不足阈值的尾部增量（`uvicorn` 的 SIGTERM 退出路径不经过 `atexit`）。
-2. 请求内创建 `IopLabelProvider`（函数局部变量）：标签属于单个手机号，同请求最多查 1 次 IOP，任何失败降级 `{}`，不跨请求共享。
-3. 循环外读两次 `dimensions.db`（各 1 次 `mode=ro`、无进程级缓存）：`load_selling_points(全部 productId)` 批量 `IN` 查 `selling_points` 得 `{product_id: SellingPointRow}`；`load_label_name_mapping()` 全表读 `label_name_mapping` 得 `{label_id: 营销助手显示名字}`（由「标签转换维表.xlsx」写出）。
-4. 逐个 `productId`：`services.routing.need_labels(id)` 决定是否取标签（商机回捞、诊断链路与卖点话术都查，控损不查；诊断无静态 ID 白名单，除控损外均需标签），再调 `services.build_product_object(id, telnum, custom_label_info=..., selling_points=..., label_name_mapping=...)` 完成路由、取数与对象构造。提供者保证整请求最多查 1 次 IOP；IOP 客户端内部对「系统繁忙」等瞬时故障的有限次重试属于这一次调用内部，不增加请求级调用次数、不跨请求共享标签。
-5. 按对象类型组装 `allScripts`；业务库未就绪时商机 / 控损仍按空记录出话术，诊断返回 `None` 后由平级的卖点话术模块接手。同一循环里按对象类型调 `call_stat.record_business_call(business_key_of(product_obj))`，一个 `productId` 计一次分业务量（与判定 `code` 共用同一组 `isinstance`）；该埋点是旁路，异常只记日志、不影响话术响应。
+2. 请求进入编排后先旁路采集：`req_log.record_request(staffid, telnum, [one.id for one in args.productId])`，一次请求按 `productId` 拆成 N 行、一个事务写进当天 `req_log_YYYYMMDD` 表；异常只记日志，不阻断后续编排（详见第 5 节与 `req_log/README.md`）。
+3. 请求内创建 `IopLabelProvider`（函数局部变量）：标签属于单个手机号，同请求最多查 1 次 IOP，任何失败降级 `{}`，不跨请求共享。
+4. 循环外读两次 `dimensions.db`（各 1 次 `mode=ro`、无进程级缓存）：`load_selling_points(全部 productId)` 批量 `IN` 查 `selling_points` 得 `{product_id: SellingPointRow}`；`load_label_name_mapping()` 全表读 `label_name_mapping` 得 `{label_id: 营销助手显示名字}`（由「标签转换维表.xlsx」写出）。
+5. 逐个 `productId`：`services.routing.need_labels(id)` 决定是否取标签（商机回捞、诊断链路与卖点话术都查，控损不查；诊断无静态 ID 白名单，除控损外均需标签），再调 `services.build_product_object(id, telnum, custom_label_info=..., selling_points=..., label_name_mapping=...)` 完成路由、取数与对象构造。提供者保证整请求最多查 1 次 IOP；IOP 客户端内部对「系统繁忙」等瞬时故障的有限次重试属于这一次调用内部，不增加请求级调用次数、不跨请求共享标签。
+6. 按对象类型组装 `allScripts`；业务库未就绪时商机 / 控损仍按空记录出话术，诊断返回 `None` 后由平级的卖点话术模块接手。同一循环里按对象类型调 `call_stat.record_business_call(business_key_of(product_obj))`，一个 `productId` 计一次分业务量（与判定 `code` 共用同一组 `isinstance`）；该埋点是旁路，异常只记日志、不影响话术响应。
 
 只有商机对象持有 `AuxiliaryPortrait` 组件；控损、诊断、兜底不拼画像。诊断链路用请求级 IOP 标签把三类话术里的 `#标签名&` 换成 `ITEMVALUE`；卖点话术不持有画像组件，但会用维表「标签ID」子集 + IOP 返回 + `label_name_mapping` 算出上一版格式的【辅助画像】字符串，并据此选标签专属话术。诊断做话术原文的占位符替换，卖点话术不做。
 
@@ -200,8 +227,10 @@ python -c "from app_config import load_config; print(load_config())"   # 查看�
 | 调用量库写入 / 启动读取失败 | 总量保留 `_PENDING`、分业务保留 `_BUSINESS_PENDING` 下轮重试，或基数按 0 恢复，服务照常启动 |
 | 分业务统计埋点异常 / 非法业务 key | 只记日志或降级计入 `raw`，不抛给 `marketAssistant`，话术响应不受影响 |
 | 维表 xlsx 缺失 / 缺必需表头列 | 写入侧告警跳过本表，保留上次成功版本，下轮重试 |
+| 请求采集日志落库失败 | 本次请求的 N 行不采集（只告警），不抛给 `marketAssistant`，话术响应不受影响；不补写 |
+| 每日 AVL 导出 / SFTP 上传失败 | 不写 `req_log_meta` 成功标记，下轮触发或进程重启补偿重试同一数据日；已导出的本地文件可重跑覆盖 |
 
-细目见 [`services/README.md`](services/README.md)、[`IOP/README.md`](IOP/README.md)、[`call_stat/Readme.md`](call_stat/Readme.md)、[`local_excel2db/README.md`](local_excel2db/README.md)。
+细目见 [`services/README.md`](services/README.md)、[`IOP/README.md`](IOP/README.md)、[`call_stat/Readme.md`](call_stat/Readme.md)、[`req_log/README.md`](req_log/README.md)、[`local_excel2db/README.md`](local_excel2db/README.md)。
 
 ## 10. 部署与运行
 
@@ -222,11 +251,11 @@ docker run -d --name crm -p 8989:8989 aiassistantcrm:v5.0
 docker run -d --name crm -p 8989:8989 aiassistantcrm:v5.0 full
 ```
 
-`docker-entrypoint.sh` 作为 PID 1，按首参分派：`api`（默认，只 `exec python3 main.py`）、`full`（12 个 `python3 -m sftp_avl2db --task <AVL>` + 1 个 `python3 -m local_excel2db` + `python3 main.py`，共 14 个进程，AVL 清单与第 10.5 节一致）、`shell`（`exec /bin/sh`）、其它原样 `exec`。`CRM_PORT` 环境变量由该脚本写回 `/app/.env`（`SKIP_ENV_WRITE=1` 禁用写回）；`app_config.load_config()` 仍只读 `.env`，不读系统环境变量。整目录挂载时脚本校验 `app_config.py` 与 `local_excel2db/registry.json` 存在，`local_excel2db/runtime/sqlite_db/dimensions.db` 缺失时自动执行 `python3 -m local_excel2db --once`。镜像构建时 `Dockerfile` 会用各包 `.env.example` 初始化缺失的 `.env`，凭据替换仍按 10.2 节执行。`full` 模式下 API 是主进程，脚本 `wait "$api_pid"` 等它退出即容器退出；`TERM` / `INT` 由 `trap terminate` 转发给 12 个写入进程与维表进程后收尾。
+`docker-entrypoint.sh` 作为 PID 1，按首参分派：`api`（默认，只 `exec python3 main.py`）、`full`（12 个 `python3 -m sftp_avl2db --task <AVL>` + 1 个 `python3 -m local_excel2db` + 1 个 `python3 -m req_log` + `python3 main.py`，共 15 个进程，AVL 清单与第 10.5 节一致）、`shell`（`exec /bin/sh`）、其它原样 `exec`。`CRM_PORT` 环境变量由该脚本写回 `/app/.env`（`SKIP_ENV_WRITE=1` 禁用写回）；`app_config.load_config()` 仍只读 `.env`，不读系统环境变量。整目录挂载时脚本校验 `app_config.py` 与 `local_excel2db/registry.json` 存在，`local_excel2db/runtime/sqlite_db/dimensions.db` 缺失时自动执行 `python3 -m local_excel2db --once`。镜像构建时 `Dockerfile` 会用各包 `.env.example` 初始化缺失的 `.env`，凭据替换仍按 10.2 节执行。`full` 模式下 API 是主进程，脚本 `wait "$api_pid"` 等它退出即容器退出；`TERM` / `INT` 由 `trap terminate` 转发给 12 个写入进程、维表进程与每日 AVL 导出进程后收尾。
 
 ### 10.2 凭据替换（首次部署必做）
 
-仓库随附的项目根、`IOP/`、`services/`、`call_stat/` 四对 `.env` 与 `.env.example` 逐键同值；`sftp_avl2db/` 一对只差键集合：`.env` 比 `.env.example` 多 8 个可选键（`<AVL>_DROP_BEFORE_INSERT` 覆盖键，诊断 8 张表均为 `1`），68 个必需键逐键同值（其中 `F09591_BATCH_SIZE` 与 `F09633_BATCH_SIZE` 均为 `100000`）。`IOP/config.py::_SPECS` 里还内置了一份实际生效的 token 端点地址与凭据。因此直接 `cp .env.example .env` 会原样带入仓库里的明文串，必须逐项替换：
+仓库随附的项目根、`IOP/`、`services/`、`call_stat/`、`req_log/` 五对 `.env` 与 `.env.example` 逐键同值；`sftp_avl2db/` 一对只差键集合：`.env` 比 `.env.example` 多 8 个可选键（`<AVL>_DROP_BEFORE_INSERT` 覆盖键，诊断 8 张表均为 `1`），68 个必需键逐键同值（其中 `F09591_BATCH_SIZE` 与 `F09633_BATCH_SIZE` 均为 `100000`）。`IOP/config.py::_SPECS` 里还内置了一份实际生效的 token 端点地址与凭据。因此直接 `cp .env.example .env` 会原样带入仓库里的明文串，必须逐项替换：
 
 | 文件 | 要替换的键 |
 |---|---|
@@ -245,13 +274,14 @@ docker run -d --name crm -p 8989:8989 aiassistantcrm:v5.0 full
 
 1. **先建维表库**：`python -m local_excel2db --once`。输入是仓库根 `excels/` 已预置的两张 xlsx，确认产出 `local_excel2db/runtime/sqlite_db/dimensions.db` 且 `selling_points` 有行。
 2. **再灌业务库**：12 个 AVL 各跑一次带 `--date` 的单次补跑（按上游实际文件日期逐个补），产出 `sftp_avl2db/runtime/sqlite_db/{project}/{AVL}.db` 与库内 `_avl_meta` 批次水位。改过分表数（`F09591` / `F09633`）必须重灌对应 AVL 全量。 上游 AVL 数据文件（属外部依赖）：获取渠道 <待填写：上游投递目录 / 接口人>，责任人 <待填写：数据提供方>，真实文件日期 <待填写：YYYYMMDD>；未取得文件时不臆造日期，常驻进程会在文件到达后自动拉取。
-3. **最后起常驻进程**：`python main.py`，加上 §10.5 代码块里的 12 个 `--task` 常驻进程与 `python -m local_excel2db`（共 14 个，见第 1 节）。
+3. **最后起常驻进程**：`python main.py`，加上 §10.5 代码块里的 12 个 `--task` 常驻进程、`python -m local_excel2db` 与 `python -m req_log`（共 15 个，见第 1 节）。`req_log` 进程起来后若当天已过 01:00 且前一天未导出，会先补偿一次。
 4. 业务库尚未就绪也允许先起在线服务：商机 / 控损按空记录出话术（仍 `code: "0"`），诊断返回 `None` 后由平级的卖点话术模块接手，API 不会 500。
 
 ### 10.4 验收（重建成功的判定）
 
 ```bash
 python -m call_stat --self-check              # SELF-CHECK OK（含分业务统计断言）
+python -m req_log --self-check                # SELF-CHECK OK（采集拆行 / AVL 格式 / 幂等 / 30 天清理）
 python tests/check_diagnosis_offline.py      # ALL PASS（成立条件见第 11 节）
 python tests/check_purge_rotation.py         # ALL PASS
 python tests/check_avl_freshness.py          # ALL PASS
@@ -272,7 +302,7 @@ python tests/check_online_api.py
 
 ```bash
 python -m pip install -r requirements.txt
-bash start_project.sh                 # 启动 14 个常驻进程；若 dimensions.db 不存在会先 --once 建库
+bash start_project.sh                 # 启动 15 个常驻进程；若 dimensions.db 不存在会先 --once 建库
 bash start_project.sh status         # 查看各进程
 bash start_project.sh stop           # 优雅停止（先 SIGTERM 让在线进程 flush 调用量）
 DRY_RUN=1 bash start_project.sh      # 只打印不执行
@@ -291,6 +321,7 @@ python -m sftp_avl2db --task F09555
 # ... F09556 / F09591 / F09627 / F09628 / F09629 / F09630 / F09631 / F09632 / F09633 / F09635
 
 python -m local_excel2db          # 卖点维表写入（默认 600s 轮询）
+python -m req_log                 # 每日 01:00 导出前一天采集日志为 WA0636 AVL 并 SFTP 回传
 python main.py                    # 在线 API :8989（端口见项目根 .env 的 CRM_PORT）
 ```
 
@@ -305,6 +336,10 @@ python -m call_stat --date 2026-11-16                            # 查单日总�
 python -m call_stat --date 2026-11-16 --business diagnosis       # 只看诊断业务
 python -m call_stat --month 2026-11 --export                     # 导出 CSV（含业务列）
 python -m call_stat --flush                                      # 落盘未达阈值增量
+python -m req_log --date 20261215                                # 单次补跑导出某数据日（会连 SFTP）
+python -m req_log --date 20261215 --local-dir /tmp/x               # 离线导出：不连 SFTP，只复制到目录
+python -m req_log --date 20261215 --force                         # 忽略已导出标记重跑
+python -m req_log --purge                                        # 手动清理超过 30 天的天表
 ```
 
 离线复跑 / 单测可注入 `--local-dir`、`--runtime-dir`、`--max-rounds`，产出隔离到临时目录；离线复跑仍会装配 `TaskLogger`，需装好 `loguru`（编程式调用 `cli.main(logger=...)` 或 `build_task(logger=InMemoryLogger())` 可注入替身）。部署时可把各包 `runtime/` 软链到独立数据盘，不要整目录覆盖包目录。改表名、列映射、主键或标签列数后须删除 `dimensions.db` 重建，并同步在线侧 `SELLING_POINTS_*` 声明。
@@ -313,6 +348,7 @@ python -m call_stat --flush                                      # 落盘未达�
 
 ```bash
 python -m call_stat --self-check                # 统计模块自检（临时库用完即删）
+python -m req_log --self-check                  # 采集 / 导出模块自检（临时库用完即删，不连 SFTP）
 python tests/check_diagnosis_offline.py        # 诊断端到端离线自检；缺在线依赖时第 7 段 SKIP，末尾仍打印 ALL PASS
 python tests/check_legacy_output_parity.py    # 真实 dimensions.db 全量逐字符对照上一版；库不存在时 SKIP
 python tests/check_purge_rotation.py           # 库表清理轮转自检，结论 ALL PASS
@@ -326,7 +362,7 @@ python tests/check_iop_offline.py              # IOP 修复离线自检（不打
 
 `check_diagnosis_offline.py` 真正断言的是：`F09633` 建满 128 张分表、`product_no` 唯一、`SCENE`/`REASON` 分号融合按位置展开、号码不串表、按 `telnum` 精确定位且缺 `product_no` 时降级 `[]`；写入侧 / 在线侧分表口径一致；维表「标签ID」拆分与库缺失降级；商机画像端到端来自维表 → IOP；诊断 7 表关联与五段话术（新顺序 / 标题标蓝 / 资费摘要整段标红）、诊断不适用返回 `None`；平级卖点话术模块（**把上一版 `ProductInfoRewrite.output_script` 的逐字符期望固化成 `EXPECTED_LEGACY_OUTPUT`**，离线与在线两处断言相等；另用 `tests/legacy_output_reference.py` 直译上一版四个历史文件，对「有 IOP 返回 + `label_name_mapping` + 标签专属话术命中」的完整输出做 golden 逐字符比对；`tests/check_legacy_output_parity.py` 再用真实 `dimensions.db` 全量（当前 1361 个 product_id × 多组 IOP 返回 = 5121 次输出）做独立 oracle 对照，含辅助画像 896 次、不一致 0；切入 / 卖点 / 挽留的蓝 / 红 span 与加粗标题、段间 `\n`、「匹配结果2」为空不输出切入挽留、按标签选话术可选路径、降级边界与 `#标签名&` 原样保留）；业务库未就绪时商机 / 控损按空记录出话术；五类路由输出与 `code` 按对象类型判定；商机回捞与诊断链路共用请求级 IOP 标签（整请求最多 1 次）、`F09635` 按 `tag_name` 反查并把诊断三类话术里的 `#标签名&` 换成 `ITEMVALUE`（含降级保留）。
 
-以下三条**不在任何自检脚本的断言里**，只由代码结构保证、需人工或另行验证，不要把它们算进 `ALL PASS`：`app.router.on_startup` 为空（lifespan 注册）、每请求只读 2 次 `dimensions.db`（`selling_points` + `label_name_mapping`）、请求间标签 / 画像隔离。调用量阈值落库、重启恢复、shutdown `flush()` 不丢尾部增量，以及分业务计数的落库 / 重启恢复 / `byBusiness` 响应形状，均由 `python -m call_stat --self-check` 独立断言，输出 `SELF-CHECK OK`。
+以下三条**不在任何自检脚本的断言里**，只由代码结构保证、需人工或另行验证，不要把它们算进 `ALL PASS`：`app.router.on_startup` 为空（lifespan 注册）、每请求只读 2 次 `dimensions.db`（`selling_points` + `label_name_mapping`）、请求间标签 / 画像隔离。调用量阈值落库、重启恢复、shutdown `flush()` 不丢尾部增量，以及分业务计数的落库 / 重启恢复 / `byBusiness` 响应形状，均由 `python -m call_stat --self-check` 独立断言，输出 `SELF-CHECK OK`；请求采集拆行、空工号、5 字段顺序与时间格式、`WA0636<yyyyMMdd>000000.AVL` 无题头 tab 格式、离线上传字节一致、导出幂等与 30 天天表清理，由 `python -m req_log --self-check` 独立断言（同样不连 SFTP、临时库用完即删）。
 
 `ALL PASS` 有成立条件：`check_diagnosis_offline.py` 的第 1～6 段只用标准库 + 临时 SQLite，缺 `fastapi / pydantic / loguru / aiohttp / uvicorn` 任一都不会报错；第 7 段「在线路由」会打印全角括号的 `[SKIP] 未加载在线侧（{异常类型}: {异常信息}）`（异常类型随实际缺失的依赖变化，不只是 `uvicorn`），脚本末尾**仍然输出 `ALL PASS`**。因此 `ALL PASS` 只代表已执行段的断言通过；`import main` 与第 7 段的在线侧五类路由断言，必须先装齐在线依赖才会真正跑起来。`tests/README.md` 第 4 节也记录了这一跳过条件。
 
@@ -338,5 +374,6 @@ python tests/check_iop_offline.py              # IOP 修复离线自检（不打
 - [`sftp_avl2db/README.md`](sftp_avl2db/README.md)：AVL 注册、表结构、解析写入、清理轮转
 - [`local_excel2db/README.md`](local_excel2db/README.md)：registry 配置、库表结构与导入流程
 - [`call_stat/Readme.md`](call_stat/Readme.md)：调用量统计的存储、生命周期、GET 契约与自检
+- [`req_log/README.md`](req_log/README.md)：请求采集日志的按天分表选型、字段与 AVL 导出契约、每日 01:00 调度 / SFTP 回传、配置与自检
 - [`io_samples/README.md`](io_samples/README.md)：样例文件清单与离线复跑方式
 - [`tests/README.md`](tests/README.md)：冒烟 / 自检脚本清单与运行方式

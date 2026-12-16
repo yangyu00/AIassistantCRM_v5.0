@@ -8,6 +8,7 @@ from .config import (
     TaskProfileConfig,
     iter_remote_names,
     load_profiles,
+    load_sftp_config,
     remote_name_for,
 )
 from .protocols import (
@@ -66,7 +67,8 @@ __all__ = [
     # 配置（唯一入口 load_profiles()，其余是它产出的冻结对象与常量）
     "avl_specs", "table_schemas", "ENV_PATH", "RUNTIME_DIR",
     "SftpConfig", "RetentionConfig",
-    "TaskProfileConfig", "load_profiles", "iter_remote_names", "remote_name_for",
+    "TaskProfileConfig", "load_profiles", "load_sftp_config",
+    "iter_remote_names", "remote_name_for",
     # 契约
     "ParseStats", "ImportResult", "ImportStatus", "SinkStats",
     "RemoteSource", "RecordParser",

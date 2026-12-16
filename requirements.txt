@@ -17,7 +17,7 @@ loguru>=0.6.0           # src/log_util.py 顶层 import；sftp_avl2db/TaskLogger
 
 # ---- 写入侧：python -m sftp_avl2db / python -m local_excel2db ----
 # loguru 同上：未装且未注入 logger 时，python -m sftp_avl2db 抛 RuntimeError、退出码 2
-paramiko>=3.0.0         # SFTP 远程源（remote.py 内延迟导入）
+paramiko>=3.0.0         # SFTP 远程源（remote.py 内延迟导入）/ req_log 每日 AVL 回传（upload.py 内延迟导入）
 openpyxl>=3.0.0         # 读 excels/*.xlsx（read_only=True, data_only=True，延迟导入）
 portalocker>=2.0.0      # 可选：sftp_avl2db/state.py 优先用，缺失回落 fcntl
 

@@ -2,7 +2,7 @@
 # AIassistantCRM_v5.0 one-shot start / stop / status
 #
 # Usage (run from the project root):
-#   bash start_project.sh                 # Start 14 resident processes (12 AVL writers + dimension watcher + API)
+#   bash start_project.sh                 # Start 15 resident processes (12 AVL writers + dimension watcher + daily AVL exporter + API)
 #   bash start_project.sh status         # Check whether each process is alive
 #   bash start_project.sh stop           # Graceful stop: SIGTERM first so online processes flush call stats, then SIGKILL on timeout
 #   DRY_RUN=1 bash start_project.sh      # Print planned actions only: no DB creation, no processes started
@@ -166,7 +166,7 @@ start() {
         fi
     fi
 
-    for f in IOP/.env call_stat/.env services/.env sftp_avl2db/.env; do
+    for f in IOP/.env call_stat/.env services/.env sftp_avl2db/.env req_log/.env; do
         [[ -f "$f" ]] || echo "  [warning] Missing $f (config may fall back to built-in defaults)"
     done
 
@@ -203,8 +203,8 @@ start() {
         echo "  BOOTSTRAP_AVL_DATE not set, skipping; resident processes will fetch AVL files as they arrive"
     fi
 
-    # 3/3 Resident processes: writers first, online API last
-    echo "[3/3] Starting resident processes (14 total; 2 when SKIP_SFTP=1)"
+    # 3/3 Resident processes: writers and exporter first, online API last
+    echo "[3/3] Starting resident processes (15 total; 3 when SKIP_SFTP=1)"
     if [[ "$SKIP_SFTP" == "1" ]]; then
         echo "  [skip] SKIP_SFTP=1, not starting the 12 AVL writer processes"
     else
@@ -214,6 +214,8 @@ start() {
         done
     fi
     launch dim_watcher -m local_excel2db
+    # 每日 01:00 导出前一天采集日志为 WA0636<yyyyMMdd>000000.AVL 并 SFTP 回传
+    launch req_log_exporter -m req_log
     launch api main.py
 
     echo

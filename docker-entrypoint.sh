@@ -1,7 +1,7 @@
 #!/bin/sh
 # AIassistantCRM_v5.0 容器入口：PID 1，负责信号转发与首次初始化。
 #   api   —— 只起在线 API（默认）
-#   full  —— 12 个 AVL 写入进程 + 维表轮询 + 在线 API（共 14 个进程）
+#   full  —— 12 个 AVL 写入进程 + 维表轮询 + 每日 AVL 导出 + 在线 API（共 15 个进程）
 #   shell —— 进入容器调试
 #   其它  —— 原样 exec，例如 python -m local_excel2db --once
 #
@@ -52,6 +52,7 @@ fi
 
 mkdir -p log/startup \
          call_stat/runtime call_stat/runtime/export \
+         req_log/runtime req_log/runtime/export \
          local_excel2db/runtime/sqlite_db local_excel2db/runtime/state local_excel2db/runtime/log \
          sftp_avl2db/runtime/sqlite_db sftp_avl2db/runtime/local_files \
          sftp_avl2db/runtime/state sftp_avl2db/runtime/log
@@ -78,6 +79,8 @@ case "$MODE" in
         pids="$pids $!"
     done
     python3 -m local_excel2db &
+    pids="$pids $!"
+    python3 -m req_log &
     pids="$pids $!"
 
     python3 main.py &

@@ -105,4 +105,4 @@ python tests/check_loss_control_rollover.py
 
 ## 5. 为什么没有 pytest
 
-这些脚本依赖一个已经起来的服务、真实上游和真实库，属于「部署后自检 / 联调」，放进 CI 当单元测试会互相干扰（计数、token、上游额度）。需要可重复的纯逻辑断言时，用 `python -m call_stat --self-check`（组件自带、临时库用完即删），两者定位不同。
+这些脚本依赖一个已经起来的服务、真实上游和真实库，属于「部署后自检 / 联调」，放进 CI 当单元测试会互相干扰（计数、token、上游额度）。需要可重复的纯逻辑断言时，用 `python -m call_stat --self-check` 与 `python -m req_log --self-check`（组件自带、临时库用完即删；后者覆盖请求采集拆行 / 空工号 / AVL 格式 / 导出幂等 / 30 天清理，不连 SFTP），两者定位不同。

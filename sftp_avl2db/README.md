@@ -112,6 +112,7 @@ runtime/
 - 粒度是 AVL：`project` 不参与任何键的拼装，没有项目级键、没有项目级兜底、没有任何默认值；漏配一个 AVL 的任一键，启动直接 fail-fast。改完 `.env` 重启进程生效（配置对象冻结）。
 - 唯一例外是 `AVL_DROP_BEFORE_INSERT`：全部 AVL 共用的模式开关，必需键、只允许 `0/1`。可另写可选的 `<AVL>_DROP_BEFORE_INSERT` 对单个 AVL 覆盖（缺省回落到全局键），这组覆盖键不计入上面 68 个必需键。
 - `AVL_SPECS` 与 `_AVLS` 的 key 必须一致，schema 名必须在 `TABLE_SCHEMAS` 里，主键必须在 `TABLE_PRIMARY_KEYS` 里；分表 AVL 的表结构还须含 `product_no` 列。这些漂移由 `validate_specs()` 启动时拦住。
+- `load_sftp_config()` 是 5 个公共 SFTP 键的共用装配点（`_sftp_from()`），`load_profiles()` 入库任务与 `req_log/upload.py` 的每日 AVL 回传都经它读同一份 `.env`；它不是第二套解析入口，也不装配 `<AVL>_*` 运行参数。回传目录就是 `SFTP_REMOTE_PATH`，不新增路径配置。
 - `load_profiles(runtime_dir=...)` 或 CLI `--runtime-dir` 是唯一产出隔离入口，只改产出位置、不改配置来源。部署建议 `ln -s /data/crm_runtime sftp_avl2db/runtime` 把数据挂到独立盘，不要整目录覆盖包目录。
 - 在线业务侧读取这些 db 时，库路径、表字段与分表数由 `services/db_config.py` 与 `services/.env` 独立声明；两侧键名不必相同，但分表数取值必须一致，改列顺序 / 分表数 / 库路径时两侧声明必须同步。
 

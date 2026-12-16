@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from typing import List
+from typing import List, Optional
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -9,6 +9,7 @@ from IOP import IOPClient
 from call_stat import (
     startup, flush, count_call_middleware, build_router, record_business_call,
 )
+from req_log import record_request
 from services import (
     BUSINESS_OBJECT_TYPES, build_product_object, business_key_of, dimensions,
     need_labels,
@@ -56,7 +57,9 @@ async def lifespan(app: FastAPI):
 # （商机标签 ID 子集、卖点话术模块的产品名称 /「生成话术」/「兜底话术」/
 # 「匹配结果2」/「标签N」原文），再全表读一次 label_name_mapping（标签显示名）。
 # 两次都是 mode=ro、无进程级缓存；经 services.reader
-# 只读业务库；唯一写入是调用量统计（call_stat/runtime/call_sum.db）。
+# 只读业务库；在线进程的写入只有两处旁路：调用量统计
+# （call_stat/runtime/call_sum.db）与请求采集日志（req_log/runtime/req_log.db），
+# 二者都不参与话术响应组装。每日 AVL 导出 / SFTP 回传由独立的 req_log 进程负责。
 app = FastAPI(lifespan=lifespan)
 register_errors_handlers(app)
 app.middleware("http")(count_call_middleware)
@@ -77,9 +80,17 @@ class ProductIds(BaseModel):
 class Args(BaseModel):
     sceneId: str = Field("", description="场景ID", example="******")
     telnum: str = Field("", description="手机号", example="15020868271")
+    # CRM 工号：允许不传、null、空字符串，一律归一为空串；不参与任何校验，
+    # 只作为采集日志的一个字段（见 req_log/README.md 第 2 节）。
+    staffid: Optional[str] = Field("", description="CRM工号（可选）", example="S001")
     productId: List[ProductIds] = Field([], description="产品ID列表",
                                         example=[{"id": '******'},
                                                  {"id": '******'}])
+
+    @field_validator("staffid")
+    @classmethod
+    def validate_staffid(cls, value: Optional[str]):
+        return value or ""
 
     @field_validator("telnum")
     @classmethod
@@ -140,6 +151,14 @@ class IopLabelProvider:
 async def marketAssistant(args: Args, request: Request):
     # 记录原始请求体（含多个 productId 的明文），写入 log/INFO_*.log
     my_log.info(f"原始请求 | body={(await request.body()).decode('utf-8', 'replace')}")
+    # 请求采集日志（旁路）：一次请求按 productId 拆成 N 条，按天分表落 SQLite，
+    # 当日凌晨 1 点由独立的 req_log 常驻进程导出前一天全量并 SFTP 回传。
+    # 采集失败只记日志，不影响话术响应。
+    try:
+        record_request(args.staffid, args.telnum,
+                       [one.id for one in args.productId])
+    except Exception as e:
+        my_log.error(f"请求采集日志旁路失败: {e}")
     # 标签提供者按请求创建：标签属于单个手机号，不能放在模块级或 app.state
     # 缓存，否则会把上一个用户的标签带给下一个用户且不会报错
     label_provider = IopLabelProvider(args.telnum)
