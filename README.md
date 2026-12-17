@@ -247,7 +247,7 @@ docker build -t aiassistantcrm:v5.0 .     # 或 docker load -i aiassistantcrm-v5
 
 镜像内置 `HEALTHCHECK`：`--interval=30s --timeout=5s --start-period=60s --retries=3`，命令用 `app_config.resolve_port()` 取 `/app/.env` 的 `CRM_PORT` 后向 `127.0.0.1` 建连；端口自检与 `FASTAPI_CONFIG["port"]` 取同一份配置。
 
-`docker-entrypoint.sh` 作为 PID 1，由镜像 `ENTRYPOINT ["sh","/app/docker-entrypoint.sh"]` 从挂载目录读取（不再 `install` 到 `/usr/local/bin`，避免旧镜像固化 14 进程版脚本、挂载覆盖不到），按首参分派：`full`（默认，12 个 `python3 -m sftp_avl2db --task <AVL>` + 1 个 `python3 -m local_excel2db` + 1 个 `python3 -m req_log` + `python3 main.py`，共 15 个进程，AVL 清单与第 10.5 节一致）、`api`（只 `exec python3 main.py`）、`shell`（`exec /bin/sh`）、其它原样 `exec`（`./run.sh` 带参数的一次性任务走这里）。端口只由 `/app/.env` 的 `CRM_PORT` 决定，`run.sh` 读同一键做 `-p` 映射；脚本不再写回 `.env`，`app_config.load_config()` 仍只读 `.env`、不读系统环境变量。整目录挂载时脚本校验 `app_config.py` 与 `local_excel2db/registry.json` 存在，`local_excel2db/runtime/sqlite_db/dimensions.db` 缺失时自动执行 `python3 -m local_excel2db --once`。镜像构建时 `Dockerfile` 会用各包 `.env.example` 初始化缺失的 `.env`，凭据替换仍按 10.2 节执行。`full` 模式下 API 是主进程，脚本 `wait "$api_pid"` 等它退出即容器退出；`TERM` / `INT` 由 `trap terminate` 转发给 12 个写入进程、维表进程与每日 AVL 导出进程后收尾。
+`docker-entrypoint.sh` 作为 PID 1，由镜像 `ENTRYPOINT ["sh","/app/docker-entrypoint.sh"]` 从挂载目录读取，按首参分派：`full`（默认，12 个 `python3 -m sftp_avl2db --task <AVL>` + 1 个 `python3 -m local_excel2db` + 1 个 `python3 -m req_log` + `python3 main.py`，共 15 个进程，AVL 清单与第 10.5 节一致）、`api`（只 `exec python3 main.py`）、`shell`（`exec /bin/sh`）、其它原样 `exec`（`./run.sh` 带参数的一次性任务走这里）。端口只由 `/app/.env` 的 `CRM_PORT` 决定，`run.sh` 读同一键做 `-p` 映射；脚本不再写回 `.env`，`app_config.load_config()` 仍只读 `.env`、不读系统环境变量。整目录挂载时脚本校验 `app_config.py` 与 `local_excel2db/registry.json` 存在，`local_excel2db/runtime/sqlite_db/dimensions.db` 缺失时自动执行 `python3 -m local_excel2db --once`。镜像构建时 `Dockerfile` 会用各包 `.env.example` 初始化缺失的 `.env`，凭据替换仍按 10.2 节执行。`full` 模式下 API 是主进程，脚本 `wait "$api_pid"` 等它退出即容器退出；`TERM` / `INT` 由 `trap terminate` 转发给 12 个写入进程、维表进程与每日 AVL 导出进程后收尾。
 
 ### 10.2 凭据替换（首次部署必做）
 
@@ -315,8 +315,8 @@ docker rm -f crm5 && ./run.sh        # 改 CRM_PORT 或重建容器
 可覆盖变量：`IMAGE` / `NAME` / `PORT` / `RUN_UID` / `RUN_GID`。启动前会自检镜像存在、
 `.env` 齐全、项目根与各产物目录可写、无旧版 root 属主产物。
 
-入口脚本用 `&` 后台化 15 个进程，**不写 PID 文件**，`log/startup/` 仅为兼容旧版目录结构保留
-（容器模式下为空）；各组件自身日志仍在各自 `runtime/log/`。`full` 分支的实际进程清单：
+入口脚本用 `&` 后台化 15 个进程，**不写 PID 文件**，`log/startup/` 容器模式下为空；各组件自身日志仍在各自 `runtime/log/`。
+`full` 分支的实际进程清单：
 
 ```bash
 # 由 docker-entrypoint.sh 的 full 分支拉起，API 是主进程，它退出容器即退出

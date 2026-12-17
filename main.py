@@ -22,7 +22,9 @@ from app_config import resolve_port
 LOG_DIR = ""
 
 # 在线服务监听端口：唯一来源是项目根 .env 的 CRM_PORT（默认 8989），
-# 由 app_config.resolve_port() 解析；改端口只改 .env 一行并重启进程。
+# 由 app_config.resolve_port() 解析；改端口只改 .env 一行，并删除重建容器
+# （docker rm -f crm5 && ./run.sh）后生效：run.sh 的 -p 映射在创建容器时固化，
+# docker restart 不重算。
 FASTAPI_CONFIG = {"host": "0.0.0.0", "port": resolve_port(), "reload": False}
 # 业务路由
 MARKET_ASSISTANT_URL = "/api/speechQryService"

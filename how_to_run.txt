@@ -20,9 +20,9 @@ run.sh 使用说明（AIassistantCRM_v5.0）
 1. 已安装并可运行 docker（当前用户有权限执行 docker 命令）。
 2. 项目根存在 .env（CRM_PORT，默认 8989），各包 .env 齐全（仓库随附）。
 3. 准备镜像（二选一；run.sh 只检查镜像是否存在，不自动 build、不自动 load）：
-   a) 用本补丁的 Dockerfile 从源码重新构建（推荐，见下节）：
+   a) 用仓库 Dockerfile 从源码重新构建（推荐，见下节）：
           docker build -t aiassistantcrm:v5.0 .
-   b) 加载按本补丁重新导出的离线包：
+   b) 加载离线包：
           docker load -i aiassistantcrm-v50-image.tar
    换镜像名/标签用 IMAGE 覆盖，例如 IMAGE=aiassistantcrm:v5.1 ./run.sh
 
@@ -88,6 +88,9 @@ NAME     常驻容器名，默认 crm5（仅不带参数启动时有效）
 PORT     服务端口，默认取 .env 的 CRM_PORT，取不到再用 8989
 RUN_UID  容器内进程 uid，默认 $(id -u)
 RUN_GID  容器内进程 gid，默认 $(id -g)
+SECCOMP_OPT          seccomp 参数，默认 unconfined；0 关闭，其它值换自定义 profile
+STARTUP_CHECK_SECONDS  启动秒退自检秒数，默认 30
+RUN_LOG_MAX_LINES    log/run.log 归档保留行数，默认 20000
 示例：IMAGE=aiassistantcrm:v5.1 NAME=crm5_qa ./run.sh
 示例：PORT=9100 ./run.sh      # 临时换端口（同步改 .env 的 CRM_PORT，否则内外不一致）
 示例：RUN_UID=1001 RUN_GID=1001 ./run.sh
@@ -102,7 +105,7 @@ RUN_GID  容器内进程 gid，默认 $(id -g)
     *.py              改 .py 后需 restart（Python 模块已加载进内存）
     excels/           维表导入源，仅在 dimensions.db 缺失时使用
     docker-entrypoint.sh  镜像 ENTRYPOINT 指向这里，restart 即加载新版脚本
-    log/startup/      仅为兼容旧版目录结构保留（mkdir 出来但容器模式下为空）：
+    log/startup/      容器模式下为空目录：
                       入口脚本用 & 直接后台化 15 个进程，不写 PID 文件，
                       进程 stdout 汇总到 docker logs，各组件自身日志在 */runtime/log/
     */runtime/        容器写入：db / AVL / 日志，全部位于挂载目录内，
@@ -110,8 +113,7 @@ RUN_GID  容器内进程 gid，默认 $(id -g)
 
 为什么不用 --env-file .env，也不传 -e CRM_PORT：
     --env-file / -e 是 docker run 客户端在「创建容器」时把值固化进容器环境变量，
-    restart 不重新解析；而旧版 docker-entrypoint.sh 的 write_root_env 还会把
-    CRM_PORT 写回 /app/.env，结果改了 .env、restart 后仍是旧值。
+    restart 不重新解析。
     去掉后由 app_config.resolve_port() 每次启动读挂载进来的 /app/.env，
     restart 才真正生效；端口只由这一份 .env 决定，run.sh 读同一个键做 -p 映射。
 
@@ -131,9 +133,9 @@ RUN_GID  容器内进程 gid，默认 $(id -g)
 
 为什么只需要一个入口脚本
 ------------------------
-| 脚本                  | 改成 run.sh 模式后 | 原因 |
+| 脚本                  | 状态               | 原因 |
 |-----------------------|--------------------|------|
-| docker-entrypoint.sh  | **保留且必需**     | 本项目是 15 个常驻进程，必须有人当 PID 1 一次性拉起、转发信号、收尾；doc2md-api 只有一个 uvicorn 进程，所以 CMD 直接就是业务入口、不需要它。本项目的等价物就是这个入口脚本。职责已收窄为：校验 /app、mkdir 产物目录、dimensions.db 缺失时 --once、按 MODE 分派、trap 收尾；不再写回 .env，不再被 install 到 /usr/local/bin。 |
+| docker-entrypoint.sh  | **保留且必需**     | 本项目是 15 个常驻进程，必须有人当 PID 1 一次性拉起、转发信号、收尾。职责：校验 /app、mkdir 产物目录、dimensions.db 缺失时 --once、按 MODE 分派、trap 收尾。 |
 
 非 root 与文件属主
 ------------------
@@ -178,10 +180,6 @@ run.sh 给两个 docker run 都加了 --user "$(id -u):$(id -g)"：
 
 更多说明见 README.md 与 req_log/README.md。
 
-增量补充（沿用上文章节与编号，不重排）
---------------------------------------
-本次只在 run.sh 定点追加了 seccomp、日志归档、启动自检与 usage()，
-上文所有章节、示例与「为什么只需要一个入口脚本」对照表保持原样。
 
 seccomp（五步闭环）
     · 变量：SECCOMP_OPT，默认 unconfined；SECCOMP_OPT=0 关闭；
@@ -228,15 +226,9 @@ usage() 与启动自检
        拉不到基础镜像时用；三层分别为运行时+最小系统库闭包+CA 证书、离线 wheel
        展开、codeload 原包源码层，load 后无需联网装依赖即可 run。
     两条路径都按「整个项目目录挂到 /app」运行，容器内以宿主机源码为准，
-    改代码 / 改 .env 后 docker restart 即生效，无需重建镜像；
-    run.sh 的修订版放宿主机挂载侧，不回填归档源码层。
+    改代码 / 改 .env 后 docker restart 即生效，无需重建镜像。
 
-与范本项目的模式差异
+启动模式
+--------
     本仓库只有「无参数=常驻容器」「带参数=一次性任务」两种模式，没有调度/清理/
-    测试目录等独立模式，也没有 DETACH 变量：一次性任务未显式设后台时天然保持前台，
-    沿用现有脚本定义，不因核对清单新增模式。
-    文档 0~8 节的口径对应关系：文档口径与唯一事实源见「作用」「挂载与配置」，
-    前置条件见「前置条件」，准备配置见「前置条件」「挂载与配置」，用 run.sh 启动见
-    「常用用法」，容器命名/日志/清理见「常用用法」「常用运维对照」，自行构建或导入
-    镜像见「前置条件」「重新打包镜像」，端口口径见「端口与入口」，进程结构与启动后
-    自检见「端口与入口」「启动前自检」，常见问题 Q&A 见「边界」与上面两节 Q&A。
+    测试目录等独立模式，也没有 DETACH 变量：一次性任务未显式设后台时天然保持前台。

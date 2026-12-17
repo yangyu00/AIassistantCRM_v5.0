@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS call_sum (
     date TEXT PRIMARY KEY,
     call_count INTEGER NOT NULL DEFAULT 0
 );
--- 分业务（本次新增）
+-- 分业务
 CREATE TABLE IF NOT EXISTS call_business_sum (
     date       TEXT    NOT NULL,
     business   TEXT    NOT NULL,
@@ -127,7 +127,7 @@ CREATE TABLE IF NOT EXISTS call_business_sum (
 2. 某日期总量 `_PENDING` 累计到 `flush_threshold` 才把这段增量写库；分业务则是**当天所有业务 pending 之和**达到阈值时，把该日期所有 key 的增量一次性写库。成功后清零，`*_DAY_TOTAL` 不受落库影响。
 3. 跨天残留：前一天不足阈值就跨天时，后续请求顺带重试落库，不会把今天记到昨天，也不丢昨天的尾部。
 4. 写库失败：保留对应 pending 并告警，下一轮重试；`*_DAY_TOTAL` 仍准确，异常不抛给正在处理的请求。
-5. `flush()` 同时收尾总量与分业务；返回 dict 中总量残留用 `date` 作 key、分业务残留用 `date:business:<key>` 作 key，`flush() == {}` 的既有断言与 `--flush` 打印保持不变。
+5. `flush()` 同时收尾总量与分业务；返回 dict 中总量残留用 `date` 作 key、分业务残留用 `date:business:<key>` 作 key，`flush() == {}` 与 `--flush` 打印均以此为准。
 
 `startup()` 从库读回当天已落库值，分别恢复总量与分业务基数；即使 lifespan 未执行，首次计数也会由 `_ensure_day()` / `_ensure_business_day()` 懒加载恢复。唯一缺口仍是强杀 / 崩溃：不足阈值、未落库的那一段会丢（默认最多 99 次），正常关闭（SIGTERM / lifespan shutdown）不丢。
 

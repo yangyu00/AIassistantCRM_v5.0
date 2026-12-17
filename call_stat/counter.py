@@ -131,7 +131,7 @@ def flush() -> dict:
     """把所有未落库增量写入 SQLite，返回仍待重试的增量（正常应为空）。
 
     总量残留用 ``date`` 作 key；分业务残留用 ``date:business:<key>`` 作 key，
-    这样 ``flush() == {}`` 的既有断言与 ``--flush`` 打印都保持不变。
+    ``flush() == {}`` 与 ``--flush`` 打印均以此为准。
     """
     with _LOCK:
         if not _PENDING and not _BUSINESS_PENDING:

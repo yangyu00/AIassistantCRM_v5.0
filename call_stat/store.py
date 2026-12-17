@@ -14,8 +14,7 @@ CREATE TABLE IF NOT EXISTS call_sum (
 )
 """
 
-# 分业务：一天 × 一个业务 key 一行。总量表 call_sum 保持原结构、原语义不变，
-# 老版本进程读同一个库只会看到 call_sum，不受新表影响。
+# 分业务：一天 × 一个业务 key 一行。总量表 call_sum 保持原结构、原语义不变。
 BUSINESS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS call_business_sum (
     date       TEXT    NOT NULL,                -- 日期，格式: YYYY-MM-DD

@@ -78,8 +78,7 @@ def build_rows(staffid, telnum, product_ids, *, now=None):
 def record_request(staffid, telnum, product_ids, *, now=None, cfg=None) -> int:
     """采集一次请求；返回实际落库行数（一次请求一个事务）。
 
-    时间戳取进程本地时间，与项目既有的按天计数 / 日志轮转口径一致
-    （容器由 Dockerfile 设 ``TZ=Asia/Shanghai``）。
+    时间戳取进程本地时间（容器由 Dockerfile 设 ``TZ=Asia/Shanghai``）。
     """
     try:
         cfg = cfg or _cfg()

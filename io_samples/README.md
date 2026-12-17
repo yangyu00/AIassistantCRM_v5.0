@@ -61,7 +61,7 @@ python -m sftp_avl2db --task F09633 --date 20261120 \
 
 | 目录 | 角色 | 谁读它 |
 |---|---|---|
-| `io_samples/` | 随仓库提交的格式样例，用于对照表头 / 列格式 | 无人 |
+| `io_samples/` | 随仓库提交的格式样例，用于对照表头 / 列格式 | 离线自检脚本（`check_diagnosis_offline.py` / `check_avl_freshness.py`）读 `*.AVL` 样例；在线进程不读 |
 | `excels/` | `local_excel2db` 唯一输入目录，按 `__file__` 定位到项目根 | `python -m local_excel2db` 写入进程 |
 | `local_excel2db/runtime/sqlite_db/` | 写入侧唯一产物 `dimensions.db` | `services/dimensions.py`（在线侧 `mode=ro`，每请求 2 次只读连接：`selling_points` 批量 + `label_name_mapping` 全表） |
 
