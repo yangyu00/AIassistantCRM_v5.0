@@ -21,7 +21,7 @@
 
 `import` 边界并非所有包一致：`sftp_avl2db / local_excel2db / call_stat / req_log / services` 五个包根零 I/O、零第三方依赖，靠 `__getattr__` 延迟导出，第三方库在入口函数内延迟加载；但 `IOP` 包根在 `__init__.py` 顶层链式导入 `transport / token / client`，三者模块顶层 `import aiohttp`，因此 `import IOP` 必须先装 `aiohttp`（配置仍只在构造 `IOPClient()` 时才读）；`src/log_util.py` 顶层 `from loguru import logger`、`src/exceptions.py` 顶层 `from fastapi import ...`，二者同样在 import 期就要第三方库。
 
-**时区口径（运行约束）**：调用量按天计数（`call_stat/counter.py` 用 `datetime.date.today()`）、写入侧当天文件探测 /「昨天 + 今天」兜底与 `op_time` 过期清理（`sftp_avl2db/runner.py` 默认用 `datetime.now`，可注入 `now`）、请求采集日志的 `op_time` / `req_time` 与每日 01:00 导出（`req_log`，文件名日期 = 数据日）、在线日志按天轮转（`src/log_util.py` 用 `time.strftime` + `rotation="00:00"`）都取进程本地时间。容器镜像在 `Dockerfile` 设 `TZ=Asia/Shanghai`；venv / 裸机部署未设时区，需保证宿主机本地时区与上游 AVL 文件名日期口径一致，否则跨天计数、拉取窗口与日志切分会偏移。
+**时区口径（运行约束）**：调用量按天计数（`call_stat/counter.py` 用 `datetime.date.today()`）、写入侧当天文件探测 /「昨天 + 今天」兜底与 `op_time` 过期清理（`sftp_avl2db/runner.py` 默认用 `datetime.now`，可注入 `now`）、请求采集日志的 `op_time` / `req_time` 与每日 01:00 导出（`req_log`，文件名日期 = 数据日）、在线日志按天轮转（`src/log_util.py` 用 `time.strftime` + `rotation="00:00"`）都取进程本地时间。容器镜像在 `Dockerfile` 设 `TZ=Asia/Shanghai`（固化在镜像层，改 `.env` 不影响）；若把部署环境的 `TZ` 改掉，需保证容器内本地时区与上游 AVL 文件名日期口径一致，否则跨天计数、拉取窗口与日志切分会偏移。
 
 ## 2. 目录结构
 
@@ -92,15 +92,14 @@ python -m req_log（每日 01:00）──> 读 req_log_YYYYMMDD 前一天全量
 - `req_log/.env`：`REQ_LOG_DB_FILENAME`（默认 `req_log.db`）、`REQ_LOG_EXPORT_DIRNAME`（`export`）、`REQ_LOG_RETENTION_DAYS`（`30`）、`REQ_LOG_EXPORT_HOUR`（`1`）、`REQ_LOG_AVL_PREFIX`（`WA0636`）、`REQ_LOG_SKIP_EMPTY_EXPORT`（`0`）。SFTP 上传不在这里配：复用 `sftp_avl2db/.env` 的 `SFTP_REMOTE_PATH` 现有目录，详见 [`req_log/README.md`](req_log/README.md) 第 3、5、7 节。
 - `sftp_avl2db/.env`：SFTP 公共 5 项 + 全局模式开关 `AVL_DROP_BEFORE_INSERT`（`0` 关闭 / `1` 开启；开启后写入最新 AVL 前按 AVL 重建目标表，其中分表且开启的 `F09633` 走双套表原子切换而非 DROP，见第 3 节；可用 `<AVL>_DROP_BEFORE_INSERT` 覆盖）+ 每个 AVL 的 `<AVL>_BATCH_SIZE / _DATA_EXPIRE_DAYS / _LOCAL_FILE_EXPIRE_DAYS / _POLL_INTERVAL_SECONDS / _PURGE_CYCLE_DAYS`，分表 AVL 另加 `<AVL>_NUM_TABLES`；无项目级键。诊断 8 张表的 `_DATA_EXPIRE_DAYS` 统一为 `365`，商机 / 控损仍为 `3`。所有 AVL 的写入连接固定 `WAL + synchronous=NORMAL`，原子切换事务完整可回滚；详见 `sftp_avl2db/README.md` 第 5 节。
 
-**在线服务端口**：唯一来源是**项目根 `.env`** 的 `CRM_PORT`（默认 `8989`），由 `app_config.resolve_port()`（内部调 `load_config()`）解析。`main.py` 的 `FASTAPI_CONFIG["port"]` 与 `start_project.sh` 打印的地址都取这一份值，改端口只改这一行、重启进程即生效，不必改代码；与其它包的 `.env` 一样，不读系统环境变量。
+**在线服务端口**：唯一来源是**项目根 `.env`** 的 `CRM_PORT`（默认 `8989`），由 `app_config.resolve_port()`（内部调 `load_config()`）解析。`main.py` 的 `FASTAPI_CONFIG["port"]` 与 `run.sh` 的 `-p` 映射都取这一份值，改端口只改这一行、重启容器即生效，不必改代码；与其它包的 `.env` 一样，不读系统环境变量。刻意不传 `--env-file` 与 `-e CRM_PORT`，避免创建容器时固化配置。
 
 ```bash
-# 项目根 .env：把 8989 改成 9100，重启在线进程即监听 9100
+# 项目根 .env：把 8989 改成 9100，重建容器即监听 9100（-p 固化，restart 不重算）
 CRM_PORT=8989
 
-python main.py                        # 0.0.0.0:8989
-bash start_project.sh                 # 启动横幅显示的地址同步跟随
-python -c "from app_config import load_config; print(load_config())"   # 查看当前生效值
+docker rm -f crm5 && ./run.sh                                       # 从 .env 读 CRM_PORT 生成 -p 映射
+./run.sh python -c "from app_config import load_config; print(load_config())"   # 一次性任务，查看当前生效值
 ```
 
 缺文件告警、缺键静默回落 `8989`；显式写了非整数或超出 `1~65535` 会在启动时抛 `ValueError` 直接退出，不静默回落（端口写错会让服务起在意外端口上）。根 `.env` 不含凭据、无需按 §10.2 替换，`.gitignore` 已放行根目录 `.env` 入库。改了端口后，冒烟脚本要同步设 `CRM_SMOKE_BASE_URL`（见 `tests/README.md`），否则仍打默认 `8989`。
@@ -234,24 +233,18 @@ python -c "from app_config import load_config; print(load_config())"   # 查看�
 
 ## 10. 部署与运行
 
-### 10.1 安装
+### 10.1 安装与镜像
 
-```bash
-python -m venv .venv && . .venv/bin/activate
-python -m pip install -r requirements.txt
-```
-
+本仓库只以容器形式交付：宿主只需有 docker，依赖已装在镜像层（`python:3.12-slim`，
+`Dockerfile` 设 `TZ=Asia/Shanghai`、`EXPOSE 8989`、`USER 1000:1000`，默认 `CMD ["full"]`）。
 平台要求见第 1 节（仅 Linux / Unix）。
 
-容器化部署与上面的 venv 路径等价，任选其一：镜像基线为 `python:3.12-slim`，`Dockerfile` 设 `TZ=Asia/Shanghai`、`EXPOSE 8989`，默认 `CMD ["api"]`。
-
 ```bash
-docker build -t aiassistantcrm:v5.0 .
-docker run -d --name crm -p 8989:8989 aiassistantcrm:v5.0
-docker run -d --name crm -p 8989:8989 aiassistantcrm:v5.0 full
+docker build -t aiassistantcrm:v5.0 .     # 或 docker load -i aiassistantcrm-v50-image.tar
+./run.sh                                  # 唯一启动入口，详见 how_to_run.txt
 ```
 
-`docker-entrypoint.sh` 作为 PID 1，按首参分派：`api`（默认，只 `exec python3 main.py`）、`full`（12 个 `python3 -m sftp_avl2db --task <AVL>` + 1 个 `python3 -m local_excel2db` + 1 个 `python3 -m req_log` + `python3 main.py`，共 15 个进程，AVL 清单与第 10.5 节一致）、`shell`（`exec /bin/sh`）、其它原样 `exec`。`CRM_PORT` 环境变量由该脚本写回 `/app/.env`（`SKIP_ENV_WRITE=1` 禁用写回）；`app_config.load_config()` 仍只读 `.env`，不读系统环境变量。整目录挂载时脚本校验 `app_config.py` 与 `local_excel2db/registry.json` 存在，`local_excel2db/runtime/sqlite_db/dimensions.db` 缺失时自动执行 `python3 -m local_excel2db --once`。镜像构建时 `Dockerfile` 会用各包 `.env.example` 初始化缺失的 `.env`，凭据替换仍按 10.2 节执行。`full` 模式下 API 是主进程，脚本 `wait "$api_pid"` 等它退出即容器退出；`TERM` / `INT` 由 `trap terminate` 转发给 12 个写入进程、维表进程与每日 AVL 导出进程后收尾。
+`docker-entrypoint.sh` 作为 PID 1，由镜像 `ENTRYPOINT ["sh","/app/docker-entrypoint.sh"]` 从挂载目录读取（不再 `install` 到 `/usr/local/bin`，避免旧镜像固化 14 进程版脚本、挂载覆盖不到），按首参分派：`full`（默认，12 个 `python3 -m sftp_avl2db --task <AVL>` + 1 个 `python3 -m local_excel2db` + 1 个 `python3 -m req_log` + `python3 main.py`，共 15 个进程，AVL 清单与第 10.5 节一致）、`api`（只 `exec python3 main.py`）、`shell`（`exec /bin/sh`）、其它原样 `exec`（`./run.sh` 带参数的一次性任务走这里）。端口只由 `/app/.env` 的 `CRM_PORT` 决定，`run.sh` 读同一键做 `-p` 映射；脚本不再写回 `.env`，`app_config.load_config()` 仍只读 `.env`、不读系统环境变量。整目录挂载时脚本校验 `app_config.py` 与 `local_excel2db/registry.json` 存在，`local_excel2db/runtime/sqlite_db/dimensions.db` 缺失时自动执行 `python3 -m local_excel2db --once`。镜像构建时 `Dockerfile` 会用各包 `.env.example` 初始化缺失的 `.env`，凭据替换仍按 10.2 节执行。`full` 模式下 API 是主进程，脚本 `wait "$api_pid"` 等它退出即容器退出；`TERM` / `INT` 由 `trap terminate` 转发给 12 个写入进程、维表进程与每日 AVL 导出进程后收尾。
 
 ### 10.2 凭据替换（首次部署必做）
 
@@ -272,12 +265,19 @@ docker run -d --name crm -p 8989:8989 aiassistantcrm:v5.0 full
 
 ### 10.3 首次上线顺序
 
-1. **先建维表库**：`python -m local_excel2db --once`。输入是仓库根 `excels/` 已预置的两张 xlsx，确认产出 `local_excel2db/runtime/sqlite_db/dimensions.db` 且 `selling_points` 有行。
+本仓库只以容器形式交付：以下命令统一经 `./run.sh` 的**带参数一次性任务分支**在容器内执行
+（`docker run --rm`，共用同一份挂载代码 / `.env` / uid，不起 15 个常驻进程、不映射端口）。
+依赖装在镜像层，宿主只需有 docker。完整用法见 [`how_to_run.txt`](how_to_run.txt)。
+
+1. **先建维表库**：`./run.sh python -m local_excel2db --once`。输入是仓库根 `excels/` 已预置的两张 xlsx，确认产出 `local_excel2db/runtime/sqlite_db/dimensions.db` 且 `selling_points` 有行。实际部署时镜像已预灌该库，入口脚本也会在缺失时自动 `--once`。
 2. **再灌业务库**：12 个 AVL 各跑一次带 `--date` 的单次补跑（按上游实际文件日期逐个补），产出 `sftp_avl2db/runtime/sqlite_db/{project}/{AVL}.db` 与库内 `_avl_meta` 批次水位。改过分表数（`F09591` / `F09633`）必须重灌对应 AVL 全量。 上游 AVL 数据文件（属外部依赖）：获取渠道 <待填写：上游投递目录 / 接口人>，责任人 <待填写：数据提供方>，真实文件日期 <待填写：YYYYMMDD>；未取得文件时不臆造日期，常驻进程会在文件到达后自动拉取。
-3. **最后起常驻进程**：`python main.py`，加上 §10.5 代码块里的 12 个 `--task` 常驻进程、`python -m local_excel2db` 与 `python -m req_log`（共 15 个，见第 1 节）。`req_log` 进程起来后若当天已过 01:00 且前一天未导出，会先补偿一次。
+3. **最后起常驻进程**：`./run.sh`（镜像 `CMD ["full"]`，`docker-entrypoint.sh` 用 `&` 起 12 个 `--task` 写入进程 + `local_excel2db` + `req_log` + `main.py`，共 15 个，见第 1 节与 §10.5）。`req_log` 进程起来后若当天已过 01:00 且前一天未导出，会先补偿一次。
 4. 业务库尚未就绪也允许先起在线服务：商机 / 控损按空记录出话术（仍 `code: "0"`），诊断返回 `None` 后由平级的卖点话术模块接手，API 不会 500。
 
 ### 10.4 验收（重建成功的判定）
+
+以下命令示例统一省略 `./run.sh` 前缀：均经一次性任务分支在容器内执行
+（如 `./run.sh python -m req_log --self-check`）。标「起服务后」的冒烟脚本需先 `./run.sh` 起常驻容器。
 
 ```bash
 python -m call_stat --self-check              # SELF-CHECK OK（含分业务统计断言）
@@ -298,34 +298,37 @@ python tests/check_online_api.py
 
 ### 10.5 常驻进程与维护命令
 
-一键脚本（放在项目根，装完依赖后执行）：
+一键脚本（放在项目根；镜像准备见 `how_to_run.txt`，依赖已装在镜像层，宿主只需有 docker）：
 
 ```bash
-python -m pip install -r requirements.txt
-bash start_project.sh                 # 启动 15 个常驻进程；若 dimensions.db 不存在会先 --once 建库
-bash start_project.sh status         # 查看各进程
-bash start_project.sh stop           # 优雅停止（先 SIGTERM 让在线进程 flush 调用量）
-DRY_RUN=1 bash start_project.sh      # 只打印不执行
-# 可选：SKIP_SFTP=1（不启 12 个写入进程）、BOOTSTRAP_AVL_DATE=YYYYMMDD（启动前按日期补跑一次）
-#       PYTHON_BIN=/path/to/python（覆盖解释器，默认 .venv/bin/python 再 python3）
-#       INSTALL_DEPS=1（依赖缺失时自动 pip install -r requirements.txt）
-#       SKIP_DEP_CHECK=1（跳过依赖检查）、SKIP_BOOTSTRAP_DB=1（dimensions.db 缺失也不自动 --once 建库）
+./run.sh                             # 启动 15 个常驻进程；入口脚本在 dimensions.db 缺失时先 --once 建库
+docker logs -f crm5                  # 查看启动日志（15 个进程的 stdout 汇总在这里）
+docker exec crm5 ps -ef | grep "python3 -m"   # 查看各常驻进程
+docker stop crm5                     # 优雅停止（PID 1 的 trap 转发 TERM，让在线进程 flush 调用量）
+docker restart crm5                  # 改 .env / *.py 后让新值生效，不需重新 build
+docker rm -f crm5 && ./run.sh        # 改 CRM_PORT 或重建容器
 ```
 
-PID 与进程 stdout 在 `log/startup/`，各写入侧自身日志仍在各自 `runtime/log/`。等价的手工启动方式：
+可覆盖变量：`IMAGE` / `NAME` / `PORT` / `RUN_UID` / `RUN_GID`。启动前会自检镜像存在、
+`.env` 齐全、项目根与各产物目录可写、无旧版 root 属主产物。
+
+入口脚本用 `&` 后台化 15 个进程，**不写 PID 文件**，`log/startup/` 仅为兼容旧版目录结构保留
+（容器模式下为空）；各组件自身日志仍在各自 `runtime/log/`。`full` 分支的实际进程清单：
 
 ```bash
-# 写入侧：12 个 AVL 各起一个常驻进程
-python -m sftp_avl2db --task F09554
-python -m sftp_avl2db --task F09555
-# ... F09556 / F09591 / F09627 / F09628 / F09629 / F09630 / F09631 / F09632 / F09633 / F09635
-
-python -m local_excel2db          # 卖点维表写入（默认 600s 轮询）
-python -m req_log                 # 每日 01:00 导出前一天采集日志为 WA0636 AVL 并 SFTP 回传
-python main.py                    # 在线 API :8989（端口见项目根 .env 的 CRM_PORT）
+# 由 docker-entrypoint.sh 的 full 分支拉起，API 是主进程，它退出容器即退出
+python3 -m sftp_avl2db --task F09554    # ×12：F09554 F09555 F09556 F09591 F09627 F09628
+                                        #      F09629 F09630 F09631 F09632 F09633 F09635
+python3 -m local_excel2db               # 卖点维表写入（默认 600s 轮询）
+python3 -m req_log                      # 每日 01:00 导出前一天采集日志为 WA0636 AVL 并 SFTP 回传
+python3 main.py                         # 在线 API（端口见项目根 .env 的 CRM_PORT）
 ```
 
-常用维护命令：
+带参数时 `./run.sh` 走一次性任务分支（`docker run --rm`，参数覆盖 CMD，落到入口脚本的
+`*) exec "$@"`），例如 `./run.sh python -m req_log --self-check`。
+
+常用维护命令（示例统一省略 `./run.sh` 前缀，均走一次性任务分支；
+`--local-dir` 要落在 `/app` 挂载目录内，产物才会留到宿主机）：
 
 ```bash
 python -m sftp_avl2db --task F09591 --date 20261110              # 单次补跑
@@ -337,7 +340,7 @@ python -m call_stat --date 2026-11-16 --business diagnosis       # 只看诊断�
 python -m call_stat --month 2026-11 --export                     # 导出 CSV（含业务列）
 python -m call_stat --flush                                      # 落盘未达阈值增量
 python -m req_log --date 20261215                                # 单次补跑导出某数据日（会连 SFTP）
-python -m req_log --date 20261215 --local-dir /tmp/x               # 离线导出：不连 SFTP，只复制到目录
+python -m req_log --date 20261215 --local-dir /app/req_log/runtime/export   # 离线导出：不连 SFTP，只复制到挂载目录
 python -m req_log --date 20261215 --force                         # 忽略已导出标记重跑
 python -m req_log --purge                                        # 手动清理超过 30 天的天表
 ```
@@ -345,6 +348,9 @@ python -m req_log --purge                                        # 手动清理�
 离线复跑 / 单测可注入 `--local-dir`、`--runtime-dir`、`--max-rounds`，产出隔离到临时目录；离线复跑仍会装配 `TaskLogger`，需装好 `loguru`（编程式调用 `cli.main(logger=...)` 或 `build_task(logger=InMemoryLogger())` 可注入替身）。部署时可把各包 `runtime/` 软链到独立数据盘，不要整目录覆盖包目录。改表名、列映射、主键或标签列数后须删除 `dimensions.db` 重建，并同步在线侧 `SELLING_POINTS_*` 声明。
 
 ## 11. 自检
+
+以下命令示例统一省略 `./run.sh` 前缀，均经一次性任务分支在容器内执行；
+冒烟类脚本需先 `./run.sh` 起常驻容器。
 
 ```bash
 python -m call_stat --self-check                # 统计模块自检（临时库用完即删）

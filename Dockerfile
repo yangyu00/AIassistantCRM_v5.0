@@ -1,21 +1,16 @@
 # syntax=docker/dockerfile:1
-# AIassistantCRM_v5.0 —— 在线 API + 写入侧一体化镜像
+# AIassistantCRM_v5.0 —— 在线 API + 写入侧一体化镜像（15 个常驻进程）
 #
 # 构建：docker build -t aiassistantcrm:v5.0 .
-# 运行（默认只起在线 API，适合本地联调）：
-#   docker run -d --name crm -p 8989:8989 aiassistantcrm:v5.0
-# 运行（起 12 个 AVL 写入进程 + 维表轮询 + 每日 AVL 导出 + 在线 API，共 15 个进程）：
-#   docker run -d --name crm -p 8989:8989 aiassistantcrm:v5.0 full
+# 启动：./run.sh                 # 唯一的容器启动入口，整目录挂载 + 非 root + 端口取 .env
+# 说明：./run.sh 的用法见 how_to_run.txt
 #
-# 整目录挂载（推荐：改代码 / 改 .env 不用重建镜像，runtime 与 log 落宿主机）：
-#   docker run -d --name crm -p 8991:8991 \
-#     -v /opt/AIassistantCRM_v5.0:/app \
-#     -e CRM_PORT=8991 \
-#     aiassistantcrm:v5.0 full
-#   挂进去的目录必须是 codeload tarball 解出的那套代码；运行时产物可用
-#   命名卷嵌套挂载隔离（见 docker-entrypoint.sh 顶部注释）。
-# 也可以只挂单个配置文件：
-#   -v /your/conf/IOP/.env:/app/IOP/.env -v /your/conf/sftp_avl2db/.env:/app/sftp_avl2db/.env
+# 与旧镜像的三点差异（重新打包时必须带上）：
+#   1) ENTRYPOINT 指向挂载目录里的 /app/docker-entrypoint.sh，不再 install 到
+#      /usr/local/bin —— 旧版镜像固化 14 进程版脚本、挂载覆盖不到，导致 req_log 不起。
+#      用 sh 调用可绕开 codeload tarball 里脚本没有执行位的问题。
+#   2) CMD 从 ["api"] 改为 ["full"]，裸 docker run 也默认起 15 个进程。
+#   3) USER 1000:1000：镜像默认非 root；./run.sh 会用宿主机真实 uid/gid 覆盖。
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -49,10 +44,20 @@ RUN set -eu; \
              local_excel2db/runtime/sqlite_db local_excel2db/runtime/state local_excel2db/runtime/log \
              sftp_avl2db/runtime/sqlite_db sftp_avl2db/runtime/local_files \
              sftp_avl2db/runtime/state sftp_avl2db/runtime/log; \
-    python -m local_excel2db --once; \
-    install -m 0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+    python -m local_excel2db --once
+
+# 业务配置（CRM_PORT 与各包 .env）一律来自挂载进来的 /app/.env 与各包目录内 .env，
+# 每次进程启动时读取，docker restart 即生效；这里刻意不写死、不 ENV 固化。
+# 镜像自带的 /app 产物目录先归给 1000，保证不挂载直接跑镜像时也能写。
+RUN chown -R 1000:1000 /app
+USER 1000:1000
 
 EXPOSE 8989
 
-ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
-CMD ["api"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD python -c "import socket; from app_config import resolve_port; s=socket.create_connection(('127.0.0.1', resolve_port()), 3); s.close()"
+
+# 统一入口：脚本来自挂载目录，PID 1 负责首次初始化、起 15 个进程与信号转发。
+# full 分支是默认；./run.sh 的带参数调用会覆盖 CMD，落到 *) exec "$@" 跑一次性任务。
+ENTRYPOINT ["sh", "/app/docker-entrypoint.sh"]
+CMD ["full"]

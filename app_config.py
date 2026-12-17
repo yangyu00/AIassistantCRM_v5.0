@@ -1,9 +1,9 @@
 """项目根级运行配置：唯一来源是 ``./.env``。
 
 不读系统环境变量，没有第二套解析入口；``load_config()`` 返回冻结的
-``RootConfig``，``resolve_port()`` 是给 ``main.py`` 与 ``start_project.sh``
-用的单行端口入口（内部调用 ``load_config()``），两者共用同一份解析，
-避免两处端口口径漂移。
+``RootConfig``，``resolve_port()`` 是给 ``main.py`` 与容器内端口自检
+用的单行端口入口（内部调用 ``load_config()``），共用同一份解析，
+避免代码内出现第二套端口口径。
 """
 from __future__ import annotations
 
@@ -67,5 +67,5 @@ def load_config(*, env_path=None) -> RootConfig:
 
 
 def resolve_port(*, env_path=None) -> int:
-    """给 ``start_project.sh`` 用的单行入口（只输出 port）。"""
+    """给 ``main.py`` 与容器内端口自检用的单行入口（只输出 port）。"""
     return load_config(env_path=env_path).port

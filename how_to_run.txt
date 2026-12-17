@@ -1,3 +1,202 @@
-docker load -i aiassistantcrm-v50-image.tar
+run.sh 使用说明（AIassistantCRM_v5.0）
+=====================================
 
-docker run -d --name crm5 -p 8989:8989 -v /opt/AIassistantCRM_v5.0:/app aiassistantcrm:v5.0 full
+作用
+----
+用 docker run 一键启动本项目的 15 个常驻进程，本脚本是唯一的容器启动入口。
+把镜像名、容器名、整目录挂载、端口映射、重启策略、非 root 属主固化在一处：
+不带参数启动常驻服务，带参数跑一次性任务。取代旧版手敲
+`docker run ... aiassistantcrm:v5.0 full` 与三行版 how_to_run.txt。
+
+★ 一键启动：`./run.sh`（镜像准备见「前置条件」），之后 `docker logs -f crm5`。
+★ 整目录挂载：整个项目挂到 /app，宿主机改 .env / *.py / docker-entrypoint.sh 后
+  docker restart 即生效，不用重新 build 镜像。详见「挂载与配置」。
+★ 非 root 运行：容器以宿主机当前用户 uid/gid 启动，写出的 log/ 与各包 runtime/
+  产物属主就是你本人，不用 sudo 就能改删。详见「非 root 与文件属主」。
+★ 仍然需要 docker-entrypoint.sh（15 进程的 PID 1 编排与信号转发）；
+  start_project.sh 已删除 —— 本仓库今后只以容器形式交付，不再维护裸机入口。
+  详见「为什么只需要一个入口脚本」。
+
+前置条件
+--------
+1. 已安装并可运行 docker（当前用户有权限执行 docker 命令）。
+2. 项目根存在 .env（CRM_PORT，默认 8989），各包 .env 齐全（仓库随附）。
+3. 准备镜像（二选一；run.sh 只检查镜像是否存在，不自动 build、不自动 load）：
+   a) 用本补丁的 Dockerfile 从源码重新构建（推荐，见下节）：
+          docker build -t aiassistantcrm:v5.0 .
+   b) 加载按本补丁重新导出的离线包：
+          docker load -i aiassistantcrm-v50-image.tar
+   换镜像名/标签用 IMAGE 覆盖，例如 IMAGE=aiassistantcrm:v5.1 ./run.sh
+   注意：必须是按本补丁 Dockerfile 重新打包的新镜像，旧镜像起不来 req_log。
+
+重新打包镜像（从旧镜像升级必须做一次）
+--------------------------------------
+把补丁包中的 Dockerfile、docker-entrypoint.sh、run.sh、how_to_run.txt
+覆盖到项目根目录，然后：
+
+    docker build -t aiassistantcrm:v5.0 .
+    docker rm -f crm5
+    sudo chown -R "$(id -u):$(id -g)" .          # 若旧 root 容器留下产物
+    ./run.sh
+
+原因：旧镜像在 build 时把 14 进程版 docker-entrypoint.sh
+`install -m 0755` 到 /usr/local/bin，而 `-v <项目目录>:/app` 只覆盖 /app，
+覆盖不到它 —— 这正是「full 模式进程里没有 req_log」的根因。新版 Dockerfile：
+
+    ENTRYPOINT ["sh", "/app/docker-entrypoint.sh"]
+    CMD ["full"]
+    USER 1000:1000
+
+脚本本身来自挂载目录（用 sh 调用，绕开 tarball 里脚本无执行位的问题），
+改脚本后 docker restart 即生效；CMD 从 api 改为 full，裸 docker run 也起 15 个进程。
+
+常用用法（在仓库根目录执行）
+----------------------------
+1) 一键启动 15 个常驻进程（监听 .env 的 CRM_PORT，默认 8989）：
+       ./run.sh
+   在线接口：http://127.0.0.1:8989/api/speechQryService
+   查看日志：docker logs -f crm5
+   确认 req_log 已起（关键验收点）：
+       docker exec crm5 ps -ef | grep "[r]eq_log"
+       docker exec crm5 ls -l /app/req_log/runtime/export/
+   停止 / 删除容器：
+       docker stop crm5
+       docker rm -f crm5
+   同名容器已存在时脚本会报错退出，不会覆盖；重建前先删除旧容器。
+
+   改配置后让新值生效：
+       vim .env                    # 或各包的 .env / *.py
+       docker restart crm5
+       docker logs --tail 30 crm5
+   原理：bind mount 让 /app 下的文件实时跟随宿主机变化；restart 重新执行入口脚本，
+   15 个进程都是新进程，app_config.resolve_port() 与各包 config 重新读 .env。
+   改 requirements.txt 例外：依赖装在镜像层，必须重新 docker build 后再重建容器。
+
+   ⚠ 改 CRM_PORT 不能只 restart：-p "${PORT}:${PORT}" 是「创建容器」时固化的，
+      docker restart 不会重算。必须：
+       docker rm -f crm5
+       ./run.sh
+      run.sh 每次都从 .env 重新读 CRM_PORT 生成 -p，容器内端口始终与之一致。
+
+2) 一次性任务（参数覆盖 CMD，落到 docker-entrypoint.sh 的 *) exec "$@"，
+   退出后自动删除容器，不映射端口以免抢占宿主端口）：
+       ./run.sh python -m req_log --self-check          # 离线自检，临时库用完即删
+       ./run.sh python -m call_stat --self-check
+       ./run.sh python -m req_log --date 20261215       # 单次补跑（会连 SFTP）
+       ./run.sh python -m req_log --date 20261215 --local-dir /app/req_log/runtime/export
+       ./run.sh python tests/check_diagnosis_offline.py
+   注意一次性任务与常驻容器共用同一份挂载代码/配置和 uid，产物属主一致；
+   但它不在常驻容器的 pids 列表里，适合补跑/自检，不适合替代常驻进程。
+
+3) 调试已运行的容器：
+       docker exec -it crm5 sh
+   不建议 ./run.sh bash（一次性任务没有 -it，会立刻退出）。
+
+可覆盖的变量
+------------
+IMAGE    镜像名，默认 aiassistantcrm:v5.0
+NAME     常驻容器名，默认 crm5（仅不带参数启动时有效）
+PORT     服务端口，默认取 .env 的 CRM_PORT，取不到再用 8989
+RUN_UID  容器内进程 uid，默认 $(id -u)
+RUN_GID  容器内进程 gid，默认 $(id -g)
+示例：IMAGE=aiassistantcrm:v5.1 NAME=crm5_qa ./run.sh
+示例：PORT=9100 ./run.sh      # 临时换端口（同步改 .env 的 CRM_PORT，否则内外不一致）
+示例：RUN_UID=1001 RUN_GID=1001 ./run.sh
+
+注意：不要用 sudo ./run.sh —— 那样 id -u=0，容器又变回 root；
+     需要 sudo 才能操作 docker 的话，请把自己加进 docker 组，或显式给 RUN_UID。
+
+挂载与配置
+----------
+整个项目目录 -> /app（一条 -v 覆盖代码、.env、各包 .env、excels、入口脚本）：
+    .env 与各包 .env  各组件在每次进程启动时自行读取，按 __file__ 锚在包内
+    *.py              改 .py 后需 restart（Python 模块已加载进内存）
+    excels/           维表导入源，仅在 dimensions.db 缺失时使用
+    docker-entrypoint.sh  镜像 ENTRYPOINT 指向这里，restart 即加载新版脚本
+    log/startup/      仅为兼容旧版目录结构保留（mkdir 出来但容器模式下为空）：
+                      入口脚本用 & 直接后台化 15 个进程，不写 PID 文件，
+                      进程 stdout 汇总到 docker logs，各组件自身日志在 */runtime/log/
+    */runtime/        容器写入：db / AVL / 日志，全部位于挂载目录内，
+                      因此不需要再单独 -v 一个产物卷
+
+为什么不用 --env-file .env，也不传 -e CRM_PORT：
+    --env-file / -e 是 docker run 客户端在「创建容器」时把值固化进容器环境变量，
+    restart 不重新解析；而旧版 docker-entrypoint.sh 的 write_root_env 还会把
+    CRM_PORT 写回 /app/.env，结果改了 .env、restart 后仍是旧值。
+    去掉后由 app_config.resolve_port() 每次启动读挂载进来的 /app/.env，
+    restart 才真正生效；端口只由这一份 .env 决定，run.sh 读同一个键做 -p 映射。
+
+端口与入口
+----------
+- 容器内监听端口由 app_config.resolve_port() 读 /app/.env 的 CRM_PORT 决定（默认 8989）；
+- run.sh 用 -p "${PORT}:${PORT}" 映射到宿主机同号端口，两者始终一致；
+- 镜像 CMD ["full"]，ENTRYPOINT ["sh","/app/docker-entrypoint.sh"]；
+  full 分支起 15 个进程：
+      12 × python3 -m sftp_avl2db --task <AVL>
+      1  × python3 -m local_excel2db          （维表轮询）
+      1  × python3 -m req_log                 （每日 01:00 导出 + SFTP 回传）
+      1  × python3 main.py                    （在线 API，主进程）
+  API 是主进程，它退出容器即退出；TERM/INT 由 trap 转发给其余 14 个进程。
+- 时区 TZ=Asia/Shanghai 固化在镜像里（01:00 导出、按天计数、日志轮转都取本地时间），
+  它不是业务配置，改 .env 不影响它。
+
+为什么只需要一个入口脚本
+------------------------
+| 脚本                  | 改成 run.sh 模式后 | 原因 |
+|-----------------------|--------------------|------|
+| docker-entrypoint.sh  | **保留且必需**     | 本项目是 15 个常驻进程，必须有人当 PID 1 一次性拉起、转发信号、收尾；doc2md-api 只有一个 uvicorn 进程，所以 CMD 直接就是业务入口、不需要它。本项目的等价物就是这个入口脚本。职责已收窄为：校验 /app、mkdir 产物目录、dimensions.db 缺失时 --once、按 MODE 分派、trap 收尾；不再写回 .env，不再被 install 到 /usr/local/bin。 |
+| start_project.sh      | **已删除**         | 裸机/venv 部署的一键脚本：nohup + disown + log/startup/*.pid + status/stop。本仓库今后只以容器形式交付，不再维护这条路径；若把它当容器入口，15 个进程后台化后脚本自身退出，容器随之退出，status/stop 与 docker ps/logs/stop 重复，PID 文件还会与容器生命周期脱节。原先由它承担的 status / stop / DRY_RUN 预演，容器侧分别由 docker exec ps、docker stop、docker logs 与 run.sh 的一次性任务分支接手。 |
+
+删除后需同步清理 README.md 里的 9 处引用（§4 端口示例、§10.5 一键脚本与手工启动
+清单、§10.5 的「PID 与进程 stdout 在 log/startup/」表述等），避免文档指向不存在的
+文件；清理清单见补丁包 PATCH_README.md。
+
+若坚持连 docker-entrypoint.sh 也去掉，只剩两条路，都不再是「一个容器 + run.sh 一键」：
+改用 docker compose 起 15 个 service（一份进程一张 service，端口与依赖显式声明），
+或在镜像里装 supervisord/systemd 当 PID 1。前者更接近 doc2md-api 的单进程拆分哲学，
+但会引入 compose 文件与 15 份配置，改动面远大于保留一个 80 行入口脚本。
+
+非 root 与文件属主
+------------------
+run.sh 给两个 docker run 都加了 --user "$(id -u):$(id -g)"：
+    · Dockerfile 里 USER 1000:1000 是镜像默认（直接 docker run 也不是 root）
+    · run.sh 用宿主机真实 uid/gid 覆盖；bind mount 按数字 uid 判权，容器写出的
+      log/ 与 runtime/ 产物属主 = 宿主机当前用户，改删都不用 sudo
+    · 常驻与一次性任务用同一个 uid，产出物属主一致
+    · 同时传 -e HOME=/tmp：数字 uid 在容器内没有 passwd 条目，避免想写 ~/.config 失败；
+      不影响各组件读 .env
+
+启动前自检：项目根与全部产物目录逐个写探针文件；若目录不可写、
+或产物里还有旧版 root 属主的文件，直接报错并给出 sudo chown 修复命令，
+不会让容器起来后静默写失败。
+
+边界（docker 的固有约束）
+------------------------
+    · 项目目录属主必须是你（或至少给写权限），否则非 root 容器也写不进产物：
+          sudo chown -R "$(id -u):$(id -g)" .
+    · -p 端口映射创建时固化：改 CRM_PORT 必须 docker rm -f 后重新 ./run.sh。
+    · 默认 umask 022 -> 新文件 644 / 目录 755；若要同机其他用户也能改，
+      需在宿主机目录配默认 ACL（容器单方面给不了）。
+    · 用 --user 时容器进程不是 root，不能改镜像内系统文件、不能装包；
+      本项目只写 /app 下的产物，不受影响。
+    · --restart unless-stopped：宿主重启后容器自动回来，15 个进程由入口脚本重新拉起；
+      req_log 的启动补偿会在 01:00 之后补导前一天未导出的 AVL。
+
+常用运维对照（只走容器）
+------------------------
+本仓库只以容器形式交付，没有裸机等价命令。原先由 start_project.sh 承担的动作，
+全部换成 docker / run.sh：
+
+    查看 15 个进程        docker exec crm5 ps -ef | grep "python3 -m"
+    查看启动日志          docker logs --tail 30 crm5
+    优雅停止 / 重启        docker stop crm5   /   docker restart crm5
+    删除重建              docker rm -f crm5 && ./run.sh
+    离线自检              ./run.sh python -m req_log --self-check
+    单次补跑导出          ./run.sh python -m req_log --date 20261215
+    进容器调试            docker exec -it crm5 sh
+
+只想单独确认某个模块可用时，用 run.sh 的一次性任务分支（docker run --rm，
+不起 15 个常驻进程、不映射端口），不要在项目根直接 python -m xxx：
+依赖装在镜像层，裸机上装 requirements.txt 也能跑，但那不是受支持的交付路径。
+
+更多说明见 README.md 与 req_log/README.md。
