@@ -30,6 +30,18 @@ if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; th
   exit 1
 fi
 
+# seccomp：一律 --security-opt seccomp=unconfined；SECCOMP_OPT=0 关闭，
+# SECCOMP_OPT=<值> 换自定义 profile；不写进镜像 config，属运行时参数。
+# 放开系统调用过滤，隔离强度低于 docker 默认 profile。
+SECCOMP_OPT="${SECCOMP_OPT:-unconfined}"
+if [ "$SECCOMP_OPT" = "0" ]; then
+  SECCOMP_ARGS=()
+  SECCOMP_ECHO="关闭（不传 --security-opt）"
+else
+  SECCOMP_ARGS=(--security-opt "seccomp=${SECCOMP_OPT}")
+  SECCOMP_ECHO="seccomp=${SECCOMP_OPT}"
+fi
+
 if [ "$RUN_UID" = "0" ]; then
   echo "警告：当前以 root(uid=0) 启动，容器内 15 个进程仍是 root，" >&2
   echo "      写出的 log/ 与 runtime/ 产物属主会是 root，宿主机清理时可能仍需 sudo。" >&2
@@ -101,26 +113,98 @@ MOUNT=(-v "$ROOT_DIR:/app")
 # --user 用数字 uid/gid，容器内没有对应 passwd 条目时把 HOME 指到 /tmp。
 RUN_AS=(--user "$RUN_UID:$RUN_GID" -e HOME=/tmp)
 
+# 公共段：后台常驻、一次性任务都生效，新增运行时参数只落这里。
+DOCKER_ARGS=("${SECCOMP_ARGS[@]}" "${MOUNT[@]}" "${RUN_AS[@]}")
+
+# 日志归档：docker logs --timestamps 落到挂载卷内持久文件并限长。
+RUN_LOG="${ROOT_DIR}/log/run.log"
+RUN_LOG_MAX_LINES="${RUN_LOG_MAX_LINES:-20000}"
+archive_logs() {
+  mkdir -p "$(dirname "$RUN_LOG")"
+  docker logs --timestamps "$NAME" >> "$RUN_LOG" 2>&1 || true
+  trim_run_log
+}
+trim_run_log() {
+  [ -f "$RUN_LOG" ] || return 0
+  local n
+  n="$(wc -l < "$RUN_LOG")"
+  if [ "$n" -gt "$RUN_LOG_MAX_LINES" ]; then
+    tail -n "$RUN_LOG_MAX_LINES" "$RUN_LOG" > "$RUN_LOG.tmp" && mv "$RUN_LOG.tmp" "$RUN_LOG"
+  fi
+}
+prepare_name() {
+  local state
+  state="$(docker ps -a --filter "name=^/${NAME}$" --format '{{.State}}' 2>/dev/null || true)"
+  if [ "$state" = "running" ]; then
+    echo "容器 $NAME 正在运行。如需重建，请先执行：docker rm -f $NAME" >&2
+    exit 1
+  fi
+  if [ -n "$state" ]; then
+    archive_logs
+    docker rm -f "$NAME" >/dev/null
+  fi
+}
+# STARTUP_CHECK_SECONDS 秒退自检 + RestartCount 崩溃循环告警。
+STARTUP_CHECK_SECONDS="${STARTUP_CHECK_SECONDS:-30}"
+startup_check() {
+  local i state restarts
+  for ((i=0; i<STARTUP_CHECK_SECONDS; i++)); do
+    sleep 1
+    state="$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || true)"
+    if [ "$state" != "true" ]; then
+      echo "容器 $NAME 在 ${i} 秒内秒退，请查 docker logs $NAME" >&2
+      return 0
+    fi
+  done
+  restarts="$(docker inspect -f '{{.RestartCount}}' "$NAME" 2>/dev/null || echo 0)"
+  if [ "$restarts" -gt 0 ]; then
+    echo "警告：RestartCount=$restarts，疑似崩溃循环，请查 docker logs $NAME" >&2
+  fi
+}
+usage() {
+  cat <<'EOF'
+用法: ./run.sh                    常驻容器（15 进程，后台 -dit，--restart unless-stopped）
+      ./run.sh <command ...>        一次性任务（--rm 前台，参数覆盖 CMD）
+      ./run.sh -h | --help | help   显示本帮助
+
+模式: 无参数=常驻；带参数=一次性任务（透传给 docker-entrypoint.sh 的 *) exec "$@"）。
+环境变量:
+  IMAGE                 镜像名（默认 aiassistantcrm:v5.0）
+  NAME                  常驻容器名（默认 crm5）
+  PORT                  端口（命令行 > .env 的 CRM_PORT > 8989）
+  RUN_UID / RUN_GID     容器内 uid/gid（默认当前终端 id -u / id -g）
+  SECCOMP_OPT           seccomp=unconfined（默认）；0 关闭；其它值换自定义 profile
+  STARTUP_CHECK_SECONDS 启动秒退自检秒数（默认 30）
+  RUN_LOG_MAX_LINES     log/run.log 归档保留行数（默认 20000）
+EOF
+}
+case "${1:-}" in
+  -h|--help|help) usage; exit 0 ;;
+esac
+echo "用户 : ${RUN_UID}:${RUN_GID}（非 root，与当前终端一致）"
+echo "seccomp : ${SECCOMP_ECHO}"
+echo "挂载 : ${ROOT_DIR} -> /app （整个项目）"
+
 # 不带参数：启动常驻容器；镜像 CMD ["full"] 由 docker-entrypoint.sh 起 15 个进程
 # （12 AVL 写入 + 维表轮询 + req_log 每日导出 + 在线 API），PID 1 负责信号转发。
 if [ "$#" -eq 0 ]; then
-  if docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; then
-    echo "容器 $NAME 已存在。如需重建，请先执行：docker rm -f $NAME" >&2
-    exit 1
-  fi
-  exec docker run -dit \
+  prepare_name
+  echo "端口 : ${PORT}:${PORT}（命令行 > .env > 8989，与容器内监听同值）"
+  docker run -dit \
     --name "$NAME" \
     --restart unless-stopped \
+    --log-opt max-size=10m \
+    --log-opt max-file=3 \
     -p "${PORT}:${PORT}" \
-    "${MOUNT[@]}" \
-    "${RUN_AS[@]}" \
+    "${DOCKER_ARGS[@]}" \
     "$IMAGE"
+  startup_check
+  exit 0
 fi
 
 # 带参数：一次性任务（自检 / 单次补跑 / 调试），退出后自动删除容器。
 # 参数会覆盖 CMD，落到 docker-entrypoint.sh 的 *) exec "$@" 分支。
 # 一次性任务不做端口映射，避免与已在运行的常驻服务抢占宿主端口。
 exec docker run --rm \
-  "${MOUNT[@]}" \
-  "${RUN_AS[@]}" \
+  "${DOCKER_ARGS[@]}" \
   "$IMAGE" "$@"

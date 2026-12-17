@@ -177,3 +177,66 @@ run.sh 给两个 docker run 都加了 --user "$(id -u):$(id -g)"：
 不起 15 个常驻进程、不映射端口）：依赖装在镜像层，裸机不是受支持的交付路径。
 
 更多说明见 README.md 与 req_log/README.md。
+
+增量补充（沿用上文章节与编号，不重排）
+--------------------------------------
+本次只在 run.sh 定点追加了 seccomp、日志归档、启动自检与 usage()，
+上文所有章节、示例与「为什么只需要一个入口脚本」对照表保持原样。
+
+seccomp（五步闭环）
+    · 变量：SECCOMP_OPT，默认 unconfined；SECCOMP_OPT=0 关闭；
+      SECCOMP_OPT=<值> 换自定义 profile。
+    · 落位：SECCOMP_ARGS 放进 DOCKER_ARGS 公共段，后台常驻与一次性任务都生效；
+      不写进镜像 config，属运行时参数。
+    · 启动回显：「seccomp : seccomp=unconfined」（或实际生效值 / 关闭）。
+    · 目的与冲突：放开系统调用过滤，隔离强度低于 docker 默认 profile；
+      与上文的「边界」一节并列，同属 docker 运行时约束。
+    · 文档与验证：绕过 run.sh 的等价命令必须带齐参数，例如
+          docker run -dit --name crm5 --restart unless-stopped \
+            --log-opt max-size=10m --log-opt max-file=3 -p 8989:8989 \
+            --security-opt seccomp=unconfined \
+            -v "$PWD:/app" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            aiassistantcrm:v5.0
+      一次性任务把 -dit / --restart / --log-opt / -p / --name 换成 --rm 即可，
+      --security-opt、-v、--user 三项不能少。
+      Q&A 验证方式：./run.sh -h 看 usage() 的 SECCOMP_OPT 一行；
+      ./run.sh 看「seccomp : …」回显；docker inspect -f
+      '{{.HostConfig.SecurityOpt}}' crm5 看到 [seccomp=unconfined] 即生效。
+
+usage() 与启动自检
+    ./run.sh -h | --help | help 列出全部模式与环境变量，与上文「可覆盖的变量」
+    一一对应；新增变量只有 SECCOMP_OPT、STARTUP_CHECK_SECONDS、RUN_LOG_MAX_LINES。
+    启动回显固定四行：用户 / seccomp / 挂载 / 端口（端口仅常驻模式打印）。
+    STARTUP_CHECK_SECONDS（默认 30）秒内秒退会提示查 docker logs；
+    之后 RestartCount>0 会给崩溃循环告警。
+    archive_logs + trim_run_log 把 docker logs --timestamps 追加到挂载卷内
+    log/run.log 并按 RUN_LOG_MAX_LINES（默认 20000）限长；prepare_name 对
+    running 同名容器拒绝，对 exited 容器先归档日志再清理，日志不随容器删除丢失。
+
+怎么确认非 root（Q&A）
+    shell 可用时：docker exec crm5 sh -c 'id'，uid/gid 应与当前终端 id -u / id -g 一致；
+    或看 ./run.sh 的「用户 : …（非 root，与当前终端一致）」回显。
+    scratch 型镜像无 shell 时，改看 docker inspect -f '{{.Config.User}} {{.HostConfig.UsernsMode}}'
+    与挂载目录里新产物的属主：ls -ln log call_stat/runtime 显示的属主应是宿主机当前 uid。
+    镜像 config.User 为 0:0 时会被运行时的 --user 覆盖，无需改归档。
+
+两条镜像路径各自适用场景
+    a) 标准 Dockerfile 构建（docker build -t aiassistantcrm:v5.0 .）：能联网拉
+       python:3.12-slim、能从镜像源装 requirements.txt，且 requirements 变更需要
+       重新构建时用；依赖层与源码层由 Dockerfile 分层维护。
+    b) 自包含归档（docker load -i aiassistantcrm-v50-image.tar）：目标机不通外网、
+       拉不到基础镜像时用；三层分别为运行时+最小系统库闭包+CA 证书、离线 wheel
+       展开、codeload 原包源码层，load 后无需联网装依赖即可 run。
+    两条路径都按「整个项目目录挂到 /app」运行，容器内以宿主机源码为准，
+    改代码 / 改 .env 后 docker restart 即生效，无需重建镜像；
+    run.sh 的修订版放宿主机挂载侧，不回填归档源码层。
+
+与范本项目的模式差异
+    本仓库只有「无参数=常驻容器」「带参数=一次性任务」两种模式，没有调度/清理/
+    测试目录等独立模式，也没有 DETACH 变量：一次性任务未显式设后台时天然保持前台，
+    沿用现有脚本定义，不因核对清单新增模式。
+    文档 0~8 节的口径对应关系：文档口径与唯一事实源见「作用」「挂载与配置」，
+    前置条件见「前置条件」，准备配置见「前置条件」「挂载与配置」，用 run.sh 启动见
+    「常用用法」，容器命名/日志/清理见「常用用法」「常用运维对照」，自行构建或导入
+    镜像见「前置条件」「重新打包镜像」，端口口径见「端口与入口」，进程结构与启动后
+    自检见「端口与入口」「启动前自检」，常见问题 Q&A 见「边界」与上面两节 Q&A。
