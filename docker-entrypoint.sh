@@ -7,8 +7,7 @@
 #
 # 支持整目录挂载：-v <宿主机项目目录>:/app
 #   · 代码 / 各包 .env / excels/ 全部来自宿主机，改完 docker restart 即生效
-#   · 本脚本本身也在挂载目录内（镜像 ENTRYPOINT 用 sh 调用），不再 install 到
-#     /usr/local/bin —— 旧镜像固化 14 进程版脚本、挂载覆盖不到，导致 req_log 不起
+#   · 本脚本本身也在挂载目录内（镜像 ENTRYPOINT 用 sh 调用），restart 即加载新版脚本
 #   · 解释器与 site-packages 在 /usr/local，不会被 /app 覆盖
 #   · runtime/ log/ 等产物会写回宿主机目录，由 ./run.sh 保证 uid 可写
 #   · 端口只由 /app/.env 的 CRM_PORT 决定（app_config.resolve_port()），

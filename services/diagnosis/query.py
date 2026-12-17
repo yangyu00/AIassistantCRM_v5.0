@@ -43,7 +43,6 @@ from .logic import (
 MISS_REASON_DB_EMPTY = "db_empty"
 MISS_REASON_EMPTY_OUTPUT = "empty_output"
 
-# 场景交集为空不再是「不适用」，只留一行可观测日志的原因串
 NOTE_REASON_EMPTY_INTERSECTION = "empty_intersection"
 
 

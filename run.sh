@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # AIassistantCRM_v5.0：用 docker run 一键起 15 个常驻进程，本脚本是唯一的容器启动入口。
-# 参考 doc2md-api/run.sh 的模式（整目录挂载 / 非 root / 端口取 .env / 启动前自检）。
 # 详细用法见同目录的 how_to_run.txt。
 set -euo pipefail
 
@@ -80,7 +79,7 @@ for d in "${PRODUCT_DIRS[@]}"; do
   _check_writable "$ROOT_DIR/$d"
 done
 
-# 旧版 root 容器留下的 db / 日志属主是 root，非 root 进程改不动也删不掉。
+# 属主不是当前 uid 的 db / 日志产物，非 root 进程改不动也删不掉。
 if [ "$RUN_UID" != "0" ]; then
   stale=""
   for d in "${PRODUCT_DIRS[@]}"; do

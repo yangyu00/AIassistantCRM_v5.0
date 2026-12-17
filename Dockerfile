@@ -5,12 +5,8 @@
 # 启动：./run.sh                 # 唯一的容器启动入口，整目录挂载 + 非 root + 端口取 .env
 # 说明：./run.sh 的用法见 how_to_run.txt
 #
-# 与旧镜像的三点差异（重新打包时必须带上）：
-#   1) ENTRYPOINT 指向挂载目录里的 /app/docker-entrypoint.sh，不再 install 到
-#      /usr/local/bin —— 旧版镜像固化 14 进程版脚本、挂载覆盖不到，导致 req_log 不起。
-#      用 sh 调用可绕开 codeload tarball 里脚本没有执行位的问题。
-#   2) CMD 从 ["api"] 改为 ["full"]，裸 docker run 也默认起 15 个进程。
-#   3) USER 1000:1000：镜像默认非 root；./run.sh 会用宿主机真实 uid/gid 覆盖。
+# 入口脚本来自挂载目录 /app/docker-entrypoint.sh，ENTRYPOINT 用 sh 调用
+#（codeload tarball 里脚本没有执行位）；镜像默认 USER 1000:1000，非 root。
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \

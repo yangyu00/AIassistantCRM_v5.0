@@ -80,7 +80,7 @@ python -m call_stat --self-check                             # 自检，临时�
 | `CALL_STAT_DB_FILENAME` | `call_sum.db` | 只能是纯文件名，落在 `runtime/` 下 |
 | `CALL_STAT_EXPORT_DIRNAME` | `export` | 只能是纯目录名，落在 `runtime/` 下 |
 
-**本次改造没有新增配置键**：业务 key 是代码常量，新增 / 改名业务要走代码改动 + 两侧声明同步，不靠 `.env` 开关。
+业务 key 是代码常量，新增 / 改名业务要走代码改动 + 两侧声明同步，不靠 `.env` 开关。
 
 产物边界由代码强制：`../`、`/tmp/x`、含路径分隔符的值一律被拒绝、打印 WARNING 并回落默认；`configure(db_path=...)`（仅自检注入）也校验目标必须位于 `RUNTIME_DIR` 内。根目录 `.gitignore` 已忽略 `call_stat/runtime/*`（保留 `.gitkeep`）。
 
@@ -89,7 +89,7 @@ python -m call_stat --self-check                             # 自检，临时�
 - 是在线进程内的模块，不需要额外常驻进程；`python -m call_stat ...` 是按需查询 / 维护命令。
 - 调整阈值或查询路径只改 `call_stat/.env`，重启在线进程生效。
 - 部署时不要整目录覆盖 `call_stat/`；需要把数据挂到独立盘时，可把 `runtime/` 做成软链。
-- **平滑升级**：新表 `call_business_sum` 由 `store.connect()` 的 `CREATE TABLE IF NOT EXISTS` 自动创建，旧库无需迁移、原 `call_sum` 数据与总量语义完全不变；上线前的历史日期没有分业务数据，查询会按 5 个 key 补 0。
+- 新表 `call_business_sum` 由 `store.connect()` 的 `CREATE TABLE IF NOT EXISTS` 自动创建；历史日期没有分业务数据时，查询会按 5 个 key 补 0。
 
 ## 6. 存储与缓冲写入
 
@@ -180,7 +180,7 @@ curl "http://host:8989/api/callStat?month=2026-11&business=selling_point"
 
 端口跟随**项目根 `.env`** 的 `CRM_PORT`（由 `app_config.resolve_port()` 解析），改端口时把 `host` 后的端口同步替换即可。
 
-- 老客户端不传 `business` 时，原有字段 `date` / `callCount` / `month` / `days` 形状完全不变，只是**多了一个 `byBusiness` 字段**，向后兼容。
+- 不传 `business` 时，原有字段 `date` / `callCount` / `month` / `days` 形状不变，只追加 `byBusiness` 字段。
 - 单日与月查询都读到完整累计（含尚未落库部分）：本进程有活动的日期用 `*_DAY_TOTAL`，历史日期用「库 + pending」。
 - 月查询按 `calendar.monthrange` 补齐整月每一天，无记录补 `0`（分业务按 5 个 key 各自补 0）。
 - 该 GET 自身也经过 middleware 计入总量，但计数在 `finally` 阶段，本次返回的 `callCount` 不含本次请求；**它不产生任何分业务计数**。

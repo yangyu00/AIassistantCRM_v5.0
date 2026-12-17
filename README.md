@@ -92,7 +92,7 @@ python -m req_log（每日 01:00）──> 读 req_log_YYYYMMDD 前一天全量
 - `req_log/.env`：`REQ_LOG_DB_FILENAME`（默认 `req_log.db`）、`REQ_LOG_EXPORT_DIRNAME`（`export`）、`REQ_LOG_RETENTION_DAYS`（`30`）、`REQ_LOG_EXPORT_HOUR`（`1`）、`REQ_LOG_AVL_PREFIX`（`WA0636`）、`REQ_LOG_SKIP_EMPTY_EXPORT`（`0`）。SFTP 上传不在这里配：复用 `sftp_avl2db/.env` 的 `SFTP_REMOTE_PATH` 现有目录，详见 [`req_log/README.md`](req_log/README.md) 第 3、5、7 节。
 - `sftp_avl2db/.env`：SFTP 公共 5 项 + 全局模式开关 `AVL_DROP_BEFORE_INSERT`（`0` 关闭 / `1` 开启；开启后写入最新 AVL 前按 AVL 重建目标表，其中分表且开启的 `F09633` 走双套表原子切换而非 DROP，见第 3 节；可用 `<AVL>_DROP_BEFORE_INSERT` 覆盖）+ 每个 AVL 的 `<AVL>_BATCH_SIZE / _DATA_EXPIRE_DAYS / _LOCAL_FILE_EXPIRE_DAYS / _POLL_INTERVAL_SECONDS / _PURGE_CYCLE_DAYS`，分表 AVL 另加 `<AVL>_NUM_TABLES`；无项目级键。诊断 8 张表的 `_DATA_EXPIRE_DAYS` 统一为 `365`，商机 / 控损仍为 `3`。所有 AVL 的写入连接固定 `WAL + synchronous=NORMAL`，原子切换事务完整可回滚；详见 `sftp_avl2db/README.md` 第 5 节。
 
-**在线服务端口**：唯一来源是**项目根 `.env`** 的 `CRM_PORT`（默认 `8989`），由 `app_config.resolve_port()`（内部调 `load_config()`）解析。`main.py` 的 `FASTAPI_CONFIG["port"]` 与 `run.sh` 的 `-p` 映射都取这一份值，改端口只改这一行、重启容器即生效，不必改代码；与其它包的 `.env` 一样，不读系统环境变量。刻意不传 `--env-file` 与 `-e CRM_PORT`，避免创建容器时固化配置。
+**在线服务端口**：唯一来源是**项目根 `.env`** 的 `CRM_PORT`（默认 `8989`），由 `app_config.resolve_port()`（内部调 `load_config()`）解析。`main.py` 的 `FASTAPI_CONFIG["port"]` 与 `run.sh` 的 `-p` 映射都取这一份值，改端口只改这一行，并删除重建容器（`docker rm -f crm5 && ./run.sh`）后生效，`docker restart` 不重算 `-p` 映射；不必改代码；与其它包的 `.env` 一样，不读系统环境变量。刻意不传 `--env-file` 与 `-e CRM_PORT`，避免创建容器时固化配置。
 
 ```bash
 # 项目根 .env：把 8989 改成 9100，重建容器即监听 9100（-p 固化，restart 不重算）
@@ -114,6 +114,7 @@ docker rm -f crm5 && ./run.sh                                       # 从 .env �
 {"sceneId": "", "telnum": "15020868271", "staffid": "S001", "productId": [{"id": "202608041615335173"}]}
 ```
 
+- `sceneId` 由 `Args` 声明（默认空串），`marketAssistant` 不读取它，不参与路由、标签与响应组装。
 - `telnum`：非空、11 位数字；`productId`：非空数组，每项 `id` 非空。
 - `staffid`（CRM 工号，可选）：**允许不传、传 `null`、传 `""`**，三者统一归一为空串，不参与任何入参校验、也不会触发 `RequestValidationError`；只在请求采集日志里作为 `staffid` 字段落库。非空值原样采集（不做格式 / 长度校验）。
 - 违反校验统一返回 HTTP 200，分三类，处理器都注册在 `src/exceptions.py::register_errors_handlers()`：
@@ -243,6 +244,8 @@ docker rm -f crm5 && ./run.sh                                       # 从 .env �
 docker build -t aiassistantcrm:v5.0 .     # 或 docker load -i aiassistantcrm-v50-image.tar
 ./run.sh                                  # 唯一启动入口，详见 how_to_run.txt
 ```
+
+镜像内置 `HEALTHCHECK`：`--interval=30s --timeout=5s --start-period=60s --retries=3`，命令用 `app_config.resolve_port()` 取 `/app/.env` 的 `CRM_PORT` 后向 `127.0.0.1` 建连；端口自检与 `FASTAPI_CONFIG["port"]` 取同一份配置。
 
 `docker-entrypoint.sh` 作为 PID 1，由镜像 `ENTRYPOINT ["sh","/app/docker-entrypoint.sh"]` 从挂载目录读取（不再 `install` 到 `/usr/local/bin`，避免旧镜像固化 14 进程版脚本、挂载覆盖不到），按首参分派：`full`（默认，12 个 `python3 -m sftp_avl2db --task <AVL>` + 1 个 `python3 -m local_excel2db` + 1 个 `python3 -m req_log` + `python3 main.py`，共 15 个进程，AVL 清单与第 10.5 节一致）、`api`（只 `exec python3 main.py`）、`shell`（`exec /bin/sh`）、其它原样 `exec`（`./run.sh` 带参数的一次性任务走这里）。端口只由 `/app/.env` 的 `CRM_PORT` 决定，`run.sh` 读同一键做 `-p` 映射；脚本不再写回 `.env`，`app_config.load_config()` 仍只读 `.env`、不读系统环境变量。整目录挂载时脚本校验 `app_config.py` 与 `local_excel2db/registry.json` 存在，`local_excel2db/runtime/sqlite_db/dimensions.db` 缺失时自动执行 `python3 -m local_excel2db --once`。镜像构建时 `Dockerfile` 会用各包 `.env.example` 初始化缺失的 `.env`，凭据替换仍按 10.2 节执行。`full` 模式下 API 是主进程，脚本 `wait "$api_pid"` 等它退出即容器退出；`TERM` / `INT` 由 `trap terminate` 转发给 12 个写入进程、维表进程与每日 AVL 导出进程后收尾。
 

@@ -5,8 +5,7 @@ run.sh 使用说明（AIassistantCRM_v5.0）
 ----
 用 docker run 一键启动本项目的 15 个常驻进程，本脚本是唯一的容器启动入口。
 把镜像名、容器名、整目录挂载、端口映射、重启策略、非 root 属主固化在一处：
-不带参数启动常驻服务，带参数跑一次性任务。取代旧版手敲
-`docker run ... aiassistantcrm:v5.0 full` 与三行版 how_to_run.txt。
+不带参数启动常驻服务，带参数跑一次性任务。
 
 ★ 一键启动：`./run.sh`（镜像准备见「前置条件」），之后 `docker logs -f crm5`。
 ★ 整目录挂载：整个项目挂到 /app，宿主机改 .env / *.py / docker-entrypoint.sh 后
@@ -14,8 +13,7 @@ run.sh 使用说明（AIassistantCRM_v5.0）
 ★ 非 root 运行：容器以宿主机当前用户 uid/gid 启动，写出的 log/ 与各包 runtime/
   产物属主就是你本人，不用 sudo 就能改删。详见「非 root 与文件属主」。
 ★ 仍然需要 docker-entrypoint.sh（15 进程的 PID 1 编排与信号转发）；
-  start_project.sh 已删除 —— 本仓库今后只以容器形式交付，不再维护裸机入口。
-  详见「为什么只需要一个入口脚本」。
+  本仓库只以容器形式交付。详见「为什么只需要一个入口脚本」。
 
 前置条件
 --------
@@ -27,28 +25,19 @@ run.sh 使用说明（AIassistantCRM_v5.0）
    b) 加载按本补丁重新导出的离线包：
           docker load -i aiassistantcrm-v50-image.tar
    换镜像名/标签用 IMAGE 覆盖，例如 IMAGE=aiassistantcrm:v5.1 ./run.sh
-   注意：必须是按本补丁 Dockerfile 重新打包的新镜像，旧镜像起不来 req_log。
 
-重新打包镜像（从旧镜像升级必须做一次）
---------------------------------------
-把补丁包中的 Dockerfile、docker-entrypoint.sh、run.sh、how_to_run.txt
-覆盖到项目根目录，然后：
-
+重新打包镜像
+------------
     docker build -t aiassistantcrm:v5.0 .
     docker rm -f crm5
     sudo chown -R "$(id -u):$(id -g)" .          # 若旧 root 容器留下产物
     ./run.sh
 
-原因：旧镜像在 build 时把 14 进程版 docker-entrypoint.sh
-`install -m 0755` 到 /usr/local/bin，而 `-v <项目目录>:/app` 只覆盖 /app，
-覆盖不到它 —— 这正是「full 模式进程里没有 req_log」的根因。新版 Dockerfile：
+镜像入口：
 
     ENTRYPOINT ["sh", "/app/docker-entrypoint.sh"]
     CMD ["full"]
     USER 1000:1000
-
-脚本本身来自挂载目录（用 sh 调用，绕开 tarball 里脚本无执行位的问题），
-改脚本后 docker restart 即生效；CMD 从 api 改为 full，裸 docker run 也起 15 个进程。
 
 常用用法（在仓库根目录执行）
 ----------------------------
@@ -145,16 +134,6 @@ RUN_GID  容器内进程 gid，默认 $(id -g)
 | 脚本                  | 改成 run.sh 模式后 | 原因 |
 |-----------------------|--------------------|------|
 | docker-entrypoint.sh  | **保留且必需**     | 本项目是 15 个常驻进程，必须有人当 PID 1 一次性拉起、转发信号、收尾；doc2md-api 只有一个 uvicorn 进程，所以 CMD 直接就是业务入口、不需要它。本项目的等价物就是这个入口脚本。职责已收窄为：校验 /app、mkdir 产物目录、dimensions.db 缺失时 --once、按 MODE 分派、trap 收尾；不再写回 .env，不再被 install 到 /usr/local/bin。 |
-| start_project.sh      | **已删除**         | 裸机/venv 部署的一键脚本：nohup + disown + log/startup/*.pid + status/stop。本仓库今后只以容器形式交付，不再维护这条路径；若把它当容器入口，15 个进程后台化后脚本自身退出，容器随之退出，status/stop 与 docker ps/logs/stop 重复，PID 文件还会与容器生命周期脱节。原先由它承担的 status / stop / DRY_RUN 预演，容器侧分别由 docker exec ps、docker stop、docker logs 与 run.sh 的一次性任务分支接手。 |
-
-删除后需同步清理 README.md 里的 9 处引用（§4 端口示例、§10.5 一键脚本与手工启动
-清单、§10.5 的「PID 与进程 stdout 在 log/startup/」表述等），避免文档指向不存在的
-文件；清理清单见补丁包 PATCH_README.md。
-
-若坚持连 docker-entrypoint.sh 也去掉，只剩两条路，都不再是「一个容器 + run.sh 一键」：
-改用 docker compose 起 15 个 service（一份进程一张 service，端口与依赖显式声明），
-或在镜像里装 supervisord/systemd 当 PID 1。前者更接近 doc2md-api 的单进程拆分哲学，
-但会引入 compose 文件与 15 份配置，改动面远大于保留一个 80 行入口脚本。
 
 非 root 与文件属主
 ------------------
@@ -184,8 +163,7 @@ run.sh 给两个 docker run 都加了 --user "$(id -u):$(id -g)"：
 
 常用运维对照（只走容器）
 ------------------------
-本仓库只以容器形式交付，没有裸机等价命令。原先由 start_project.sh 承担的动作，
-全部换成 docker / run.sh：
+本仓库只以容器形式交付，没有裸机等价命令，运维动作全部走 docker / run.sh：
 
     查看 15 个进程        docker exec crm5 ps -ef | grep "python3 -m"
     查看启动日志          docker logs --tail 30 crm5
@@ -196,7 +174,6 @@ run.sh 给两个 docker run 都加了 --user "$(id -u):$(id -g)"：
     进容器调试            docker exec -it crm5 sh
 
 只想单独确认某个模块可用时，用 run.sh 的一次性任务分支（docker run --rm，
-不起 15 个常驻进程、不映射端口），不要在项目根直接 python -m xxx：
-依赖装在镜像层，裸机上装 requirements.txt 也能跑，但那不是受支持的交付路径。
+不起 15 个常驻进程、不映射端口）：依赖装在镜像层，裸机不是受支持的交付路径。
 
 更多说明见 README.md 与 req_log/README.md。
