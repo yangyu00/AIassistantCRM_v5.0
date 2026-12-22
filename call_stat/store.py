@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS call_sum (
 )
 """
 
-# 分业务：一天 × 一个业务 key 一行。总量表 call_sum 保持原结构、原语义不变。
+# 分业务：一天 × 一个业务 key 一行。
 BUSINESS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS call_business_sum (
     date       TEXT    NOT NULL,                -- 日期，格式: YYYY-MM-DD

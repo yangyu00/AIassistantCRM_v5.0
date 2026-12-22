@@ -100,7 +100,7 @@ async def build_product_object(product_id, telnum, *, custom_label_info,
     if diagnosis_record:
         return ProductInfoByDiagnosis(product_id, diagnosis_record)
 
-    # 4. 新兜底（诊断与旧兜底之间新增的一层）：用 product_info_and_scripts.xlsx
+    # 4. 新兜底（诊断与旧兜底之间的一层）：用 product_info_and_scripts.xlsx
     #    三张表的行 + 请求级 IOP 标签，按诊断格式输出四段（无【痛点诊断】）。
     #    三表无该 pid / 四段任一缺失 / 生成状态非 success / 缺「无标签兜底」行
     #    → 返回 None，继续走旧兜底。

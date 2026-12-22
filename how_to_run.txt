@@ -20,10 +20,11 @@ run.sh 使用说明（AIassistantCRM_v5.0）
 1. 已安装并可运行 docker（当前用户有权限执行 docker 命令）。
 2. 项目根存在 .env（CRM_PORT，默认 8989），各包 .env 齐全（仓库随附）。
 3. 准备镜像（二选一；run.sh 只检查镜像是否存在，不自动 build、不自动 load）：
-   a) 用本补丁的 Dockerfile 从源码重新构建（推荐，见下节）：
+   a) 用 Dockerfile 从源码重新构建（推荐，见下节）：
           docker build -t aiassistantcrm:v5.0 .
-   b) 加载按本补丁重新导出的离线包：
+   b) 加载离线镜像包：
           docker load -i aiassistantcrm-v50-image.tar
+    离线镜像包 aiassistantcrm-v50-image.tar 属外部依赖：获取渠道 <待填写：镜像交付渠道>，责任人 <待填写：镜像管理员>；缺失行为：未取得该包时只能用上面的 a) 由 Dockerfile 构建，run.sh 不自动 build / load。
    换镜像名/标签用 IMAGE 覆盖，例如 IMAGE=aiassistantcrm:v5.1 ./run.sh
 
 重新打包镜像

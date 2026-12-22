@@ -97,7 +97,7 @@ python -m call_stat --self-check                             # 自检，临时�
 `runtime/call_sum.db` 内两张表：
 
 ```sql
--- 总量（原结构、原语义不变）
+-- 总量
 CREATE TABLE IF NOT EXISTS call_sum (
     date TEXT PRIMARY KEY,
     call_count INTEGER NOT NULL DEFAULT 0

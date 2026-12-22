@@ -4,8 +4,8 @@
 
 ``BUSINESS_KEYS`` 与 ``services/routing.py::BUSINESS_KEY_BY_TYPE`` 是同一套口径的
 两份声明（路由侧决定「对象属于哪类业务」，统计侧决定「查询返回哪些列」），
-改动时必须同步，见 ``call_stat/Readme.md`` 第 1 节。新增「新兜底」后由 5 个
-key 扩到 6 个；`call_business_sum` 以 `(date, business)` 为键，无需改表结构。
+改动时必须同步，见 ``call_stat/Readme.md`` 第 1 节。``call_business_sum`` 以
+``(date, business)`` 为键。
 """
 from __future__ import annotations
 

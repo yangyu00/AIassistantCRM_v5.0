@@ -46,7 +46,6 @@ _FILE_DATE_RE = re.compile(r"(\d{8})000000$")
 DEFAULT_GLOBAL_FLUSH_ROWS = 100000
 
 # 双套表切换的表名后缀。当前套保持 ``{AVL}`` / ``{AVL}_{分表号}``，
-# 在线侧 db_config.table_name() 的派生规则完全不用改。
 STAGE_SUFFIX: str = "_stage"
 OLD_SUFFIX: str = "_old"
 
@@ -352,7 +351,7 @@ class SqliteSink:
             return conn
 
         def flush_bucket(key: tuple[str, str]) -> None:
-            """原语义：单个分桶攒满 BATCH_SIZE，立即提交一次。"""
+            """单个分桶攒满 BATCH_SIZE，立即提交一次。"""
             nonlocal pending
             batch = batches.get(key)
             if not batch:
@@ -363,7 +362,7 @@ class SqliteSink:
             pending -= flushed
 
         def flush_all() -> None:
-            """新语义：全局累计达到阈值，同库所有桶一次事务提交。"""
+            """全局累计达到阈值，同库所有桶一次事务提交。"""
             nonlocal pending
             by_db: dict[str, list[tuple[str, list]]] = {}
             for (db_key, table), batch in batches.items():

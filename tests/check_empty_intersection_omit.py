@@ -3,7 +3,7 @@
 纯内存桩替换 ``diagnosis.query.reader``，不打任何服务、不连 SFTP / IOP / SQLite。
 跑真实 ``build_diagnosis_record()`` + ``ProductInfoByDiagnosis``，断言：
 
-1. 交集为空仍返回 record（不再返回 ``None``、不再落卖点话术兜底）；
+1. 交集为空仍返回 record，不落卖点话术兜底；
 2. 跳过只服务于切入话术的 F09627 / F09630，不误判 ``db_empty``；
 3. 输出逐字符为【资费摘要 / 营销话术 / 挽留话术】三段，两段标题与「无」
    占位都不出现（不是输出内容为空）；

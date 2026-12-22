@@ -29,7 +29,7 @@
 | 商机回捞 | `opportunity_recall/` | 四段话术 + 辅助画像 |
 | 控损 | `loss_control/` | `strategy_name` 自定义标签 → HTML；`parse_custom_tags()` 为模块级纯函数 |
 | 诊断 | `diagnosis/` | **只认 8 张表**：取数、纯逻辑、五段话术对象、口径常量；不读卖点维表、不做兜底 |
-| 新兜底 | `new_fallback_script/` | **诊断与旧兜底之间新增的一层**：消费 `product_info_and_scripts.xlsx` 三张表原始行 + 请求级 IOP 标签，按诊断同款四段模板输出（无【痛点诊断】）；数据不全返回 `None` 继续走旧兜底 |
+| 新兜底 | `new_fallback_script/` | **诊断与旧兜底之间的一层**：消费 `product_info_and_scripts.xlsx` 三张表原始行 + 请求级 IOP 标签，按诊断同款四段模板输出（无【痛点诊断】）；数据不全返回 `None` 继续走旧兜底 |
 | 旧兜底（卖点维表话术） | `selling_point_script/` | **与诊断平级的第五类业务**：消费维表一行 + 请求级 IOP 返回 + `label_name_mapping`，复现上一版 `ProductInfoRewrite` 的 HTML 形状（唯一差异：出口把全部换行转成 `<br>`）；字段抽取与话术组合各自单点可改；不读诊断 8 表、不做 `#标签名&` 替换 |
 
 五类业务包以业务名命名，包内 `rewrite.py` 承载业务对象、`__init__.py` 显式导出。诊断与旧兜底**互不 import**：诊断的话术拼接只需要 8 张表，旧兜底的组合只需要维表一行，两边的数据源与字段集完全不重叠；**新兜底刻意单向复用** `diagnosis/logic.py::build_output_script` / `split_fee_name` 与 `TAG_PLACEHOLDER_RE`，以保证输出格式与资费摘要拆分口径一致，诊断本身不感知新兜底。
@@ -157,7 +157,7 @@
 1. `F09629` 按 `product_id` 取 `BUSINESS_NAME` / `BUSINESS_TYPE`；`BUSINESS_NAME` 按【】内外拆成资费名称 / 资费摘要。
 2. `F09628` 按 `business_type` 取产品场景集合（多行）。
 3. `F09633` 按 `product_no`（标量，同时是分表键与唯一主键）取唯一一行，该行的 `SCENE` / `REASON` 是分号融合的多值串，由 `expand_user_scenes()` 按位置展开成 `(scene, reason)` 列表。
-4. 用户场景 ∩ 产品场景，保留全部交集场景的 `REASON` 作为痛点诊断。**交集为空不再返回 `None`**：打一行 INFO，标记取消【痛点诊断】【切入话术】两段，继续第 6 / 7 步组装 record。
+4. 用户场景 ∩ 产品场景，保留全部交集场景的 `REASON` 作为痛点诊断。**交集为空仍返回 record**：打一行 INFO，标记取消【痛点诊断】【切入话术】两段，继续第 6 / 7 步组装 record。
 5. 交集场景按 `F09627` 的 RN 排优先级（默认 RN 越小优先级越高），取第一个能取到 `F09630` 切入话术的场景；`ALLOW_ENTRY_SCRIPT_FALLBACK` 开启时允许无 RN 的交集场景按原顺序补位。**交集为空时直接跳过 F09627 / F09630**（这两张表只服务于切入话术），不把它们判成 `db_empty`。
 6. `F09631` 按 `business_type` 取营销话术（多行，去重）。
 7. `F09632` 取 `reject_reason` / `wl_huashu`，多值按位置配对成挽留话术列表。

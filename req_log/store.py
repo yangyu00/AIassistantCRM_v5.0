@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .config import warn
 
-# 采集字段顺序 = AVL 导出字段顺序 = 需求 2 中给出的顺序，不得调整。
+# 采集字段顺序 = AVL 导出字段顺序，不得调整。
 FIELDS = ("op_time", "req_time", "staffid", "product_no", "strategy_id")
 TABLE_PREFIX = "req_log_"
 

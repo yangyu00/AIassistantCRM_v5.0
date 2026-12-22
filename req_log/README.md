@@ -40,7 +40,7 @@ req_log/README.md       本文件
 
 **一次请求 N 个 `productId` 就写 N 行**，5 字段顺序固定（`store.FIELDS`），
 同一请求共用一个 `req_time`，一次事务 `executemany` 落库。时间戳取进程本地时间
-（容器由 Dockerfile 设 `TZ=Asia/Shanghai`；裸机需保证宿主机时区与上游一致）。
+（容器由 Dockerfile 设 `TZ=Asia/Shanghai`；若把部署环境的 `TZ` 改掉，需保证容器内本地时区与上游 AVL 文件名日期口径一致）。
 
 采集是**旁路**：异常只告警、返回 0，不阻断话术响应；不做内存缓冲（缓冲会因
 强杀丢尾部），一次请求一个事务保证「全量导出」不丢已提交数据。
@@ -94,9 +94,9 @@ req_log/README.md       本文件
 `SFTP_REMOTE_PATH`，**目标目录就是现有的 `SFTP_REMOTE_PATH`**，文件名即导出名。
 `paramiko` 在函数内延迟导入；`put` 后用 `stat` 校验远端大小与本地一致。
 
-`load_profiles()` 仍是 12 个 AVL 入库任务配置的唯一入口；新增的
-`load_sftp_config()` 只是把 5 个公共键的装配点抽出来给回传侧共用，不改变
-入库侧任何行为与 68 键的 fail-fast 校验。
+`load_profiles()` 是 12 个 AVL 入库任务配置的唯一入口；`load_sftp_config()`
+是 5 个公共 SFTP 键的装配点，供回传侧共用，不装配 `<AVL>_*` 运行参数；
+入库侧 68 键 fail-fast 校验由 `load_profiles()` 独立执行。
 
 ## 6. 调度、幂等与清理
 
@@ -142,7 +142,6 @@ LF、导出与上传字节一致、重复触发幂等、`--force` 可重跑、30
 - 采集库写入失败：本次请求不采集（只告警），话术响应不受影响；不会补写。
 - 导出 / 上传失败：不写成功标记，下轮或重启补偿重试；`runtime/export/` 里的
   文件当天可重跑覆盖。
-- 与 `call_stat` 一样取进程本地时间；裸机部署需确认宿主机时区，否则跨天
-  边界与上游 AVL 文件名日期口径会偏移。
+- 与 `call_stat` 一样取进程本地时间；容器由 `Dockerfile` 设 `TZ=Asia/Shanghai`（固化在镜像层，改 `.env` 不影响）；若把部署环境的 `TZ` 改掉，需保证容器内本地时区与上游 AVL 文件名日期口径一致，否则跨天边界与上游 AVL 文件名日期口径会偏移。
 - 单库内按天 DROP + 再建表，SQLite 页会复用，文件不会无限膨胀；若长期停用后
   需要立刻回收磁盘，可对该库执行一次 `VACUUM`（不影响采集与导出语义）。

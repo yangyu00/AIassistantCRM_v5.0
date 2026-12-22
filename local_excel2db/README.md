@@ -60,7 +60,7 @@ python -m local_excel2db --once --force # 忽略指纹强制重导并递增 vers
 | `new_fallback_entry` | `切入话术结果表` | `row_no` | 6 列：序号 + 产品ID / 话术类型 / 标签ID / 判断条件 / 切入话术 |
 | `new_fallback_retain` | `拒绝挽留话术结果表` | `row_no` | 4 列：序号 + 产品ID / 拒绝原因 / 拒绝挽留话术 |
 
-后三张是**新兜底**（诊断与旧兜底之间新增的一层）的数据源；切入 / 拒绝挽留两张表一个 `产品ID` 对应多行，`产品ID` 不能当主键（会互相覆盖，且「无标签兜底」行的 `标签ID` 为空会被当空主键跳过），故用 `row_ordinal` 注入的 `row_no` 作主键，在线侧按它 `ORDER BY` 还原原表顺序。
+后三张是**新兜底**（诊断与旧兜底之间的一层）的数据源；切入 / 拒绝挽留两张表一个 `产品ID` 对应多行，`产品ID` 不能当主键（会互相覆盖，且「无标签兜底」行的 `标签ID` 为空会被当空主键跳过），故用 `row_ordinal` 注入的 `row_no` 作主键，在线侧按它 `ORDER BY` 还原原表顺序。
 
 `selling_points` 列映射（按 `registry.json`）：业务ID→`product_id`、产品名称→`product_name`、生成话术→`selling_point`、标签ID→`label_id`、兜底话术→`fallback_script`、匹配结果2→`match_result`（可选）、产品大类→`product_category`（可选）、产品小类→`product_subcategory`（可选）。`label_name_mapping`：标签ID→`label_id`、营销助手显示名字→`display_name`、标签管理平台标签名→`platform_label_name`（可选）。
 

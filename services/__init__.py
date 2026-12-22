@@ -24,7 +24,7 @@ _LAZY_EXPORTS = {
         "selling_point_script", "ProductInfoBySellingPoint"),
     "build_selling_point_object": (
         "selling_point_script", "build_selling_point_object"),
-    # 新兜底（诊断与旧兜底之间新增的一层）
+    # 新兜底（诊断与旧兜底之间的一层）
     "ProductInfoByNewFallback": (
         "new_fallback_script", "ProductInfoByNewFallback"),
     "build_new_fallback_object": (
