@@ -143,7 +143,7 @@ docker rm -f crm5 && ./run.sh                                       # 从 .env �
 - **分业务口径**：不传 `business` 时，单日响应追加 `byBusiness`（六类各一个整数，补 0），整月 `days` 每天追加 `byBusiness`；传 `business` 时 `callCount` 只给该业务量，响应带 `business` 回显。六类 key：`opportunity_recall`（商机回捞）、`loss_control`（控损）、`diagnosis`（诊断）、`new_fallback`（新兜底）、`selling_point`（旧兜底·卖点维表话术）、`raw`（兜底 `code: "2"`）。
 - 两个口径分母不同：`callCount` 是 HTTP 访问次数（含本 GET），`byBusiness` 合计是主链路 `productId` 命中次数（本 GET 不计入）。一次带 N 个 `productId` 的请求，总量 +1、分业务合计 +N。
 - 该 GET 自身也计入总量，但计数在 `finally` 阶段，本次返回值不含本次请求；它不产生分业务计数。
-- 完整示例与平滑升级说明见 [`call_stat/Readme.md`](call_stat/Readme.md) 第 8 节。
+- 完整示例见 [`call_stat/Readme.md`](call_stat/Readme.md) 第 8 节。
 
 ### 请求采集与每日 AVL 回传（旁路，不改变上述响应契约）
 
@@ -279,7 +279,7 @@ docker build -t aiassistantcrm:v5.0 .     # 或 docker load -i aiassistantcrm-v5
 1. **先建维表库**：`./run.sh python -m local_excel2db --once`。输入是仓库根 `excels/` 已预置的三张 xlsx（`卖点维表.xlsx` / `标签转换维表.xlsx` / `product_info_and_scripts.xlsx`），确认产出 `local_excel2db/runtime/sqlite_db/dimensions.db` 且 `selling_points` 与新兜底三表都有行。实际部署时镜像已预灌该库，入口脚本也会在缺失时自动 `--once`。
 2. **再灌业务库**：12 个 AVL 各跑一次带 `--date` 的单次补跑（按上游实际文件日期逐个补），产出 `sftp_avl2db/runtime/sqlite_db/{project}/{AVL}.db` 与库内 `_avl_meta` 批次水位。改过分表数（`F09591` / `F09633`）必须重灌对应 AVL 全量。 上游 AVL 数据文件（属外部依赖）：获取渠道 <待填写：上游投递目录 / 接口人>，责任人 <待填写：数据提供方>，真实文件日期 <待填写：YYYYMMDD>；未取得文件时不臆造日期，常驻进程会在文件到达后自动拉取。
 3. **最后起常驻进程**：`./run.sh`（镜像 `CMD ["full"]`，`docker-entrypoint.sh` 用 `&` 起 12 个 `--task` 写入进程 + `local_excel2db` + `req_log` + `main.py`，共 15 个，见第 1 节与 §10.5）。`req_log` 进程起来后若当天已过 01:00 且前一天未导出，会先补偿一次。
-4. 业务库尚未就绪也允许先起在线服务：商机 / 控损按空记录出话术（仍 `code: "0"`），诊断返回 `None` 后由平级的卖点话术模块接手，API 不会 500。
+4. 业务库尚未就绪也允许先起在线服务：商机 / 控损按空记录出话术（仍 `code: "0"`），诊断返回 `None` 后先由新兜底接手、数据不全再由旧兜底（卖点话术）接手，API 不会 500。
 
 ### 10.4 验收（重建成功的判定）
 
@@ -302,7 +302,7 @@ python tests/check_online_api.py
 
 起服务后的三个冒烟脚本只打印响应、不做自动断言：判定口径按本节「期望响应基线」逐条人工比对（非法入参恒 `res_code=1`；主链路与统计查询恒 `res_code=0`；`code` 按对象类型判定）。
 
-期望响应基线（业务库为空时）：商机 3 个 ID 返回四段各填「无」的 HTML（`code: "0"`）；控损 `202609180955095402` 返回 `script: "无历史话术记录"`（`code: "0"`）；诊断返回 `None` 后由卖点话术模块接手——维表有该行且产品名称非空时返回与独立参照逐字符一致的 script（`code: "0"`），维表无该行或产品名称为空才 `code: "2"`；`res_code` 恒为 `0`，非法入参恒返回 HTTP 200 + `res_code: 1`。在线冒烟脚本只打印结果、结论靠人看，不是自动断言。
+期望响应基线（业务库为空时）：商机 3 个 ID 返回四段各填「无」的 HTML（`code: "0"`）；控损 `202609180955095402` 返回 `script: "无历史话术记录"`（`code: "0"`）；诊断返回 `None` 后先由新兜底接手（三表有该 `product_id` 且四段齐全、`生成状态` 为 `success`、有「无标签兜底」行时返回四段 HTML，`code: "0"`），新兜底数据不全再由旧兜底卖点话术接手——维表有该行且产品名称非空时返回与独立参照逐字符一致的 script（`code: "0"`），维表无该行或产品名称为空才 `code: "2"`；`res_code` 恒为 `0`，非法入参恒返回 HTTP 200 + `res_code: 1`。在线冒烟脚本只打印结果、结论靠人看，不是自动断言。
 
 ### 10.5 常驻进程与维护命令
 

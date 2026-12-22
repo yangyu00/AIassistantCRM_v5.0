@@ -219,7 +219,7 @@ def build_output_script(record, *, omit=(), rng=None):
         if label == "资费摘要":
             # 整段标红：标题与内容都包在红色 span 里（不是只红内容）。
             return f'<span style="color:red;"><strong>{title}</strong>{body}</span>'
-        # 其余段只给标题加蓝色（沿用商机 / 画像的 color:blue; 写法）。
+        # 其余段只给标题加蓝色（color:blue;）。
         return (f'<strong><span style="color:blue;">{title}</span></strong>'
                 f'{body}')
 

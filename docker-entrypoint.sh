@@ -11,7 +11,7 @@
 #   · 解释器与 site-packages 在 /usr/local，不会被 /app 覆盖
 #   · runtime/ log/ 等产物会写回宿主机目录，由 ./run.sh 保证 uid 可写
 #   · 端口只由 /app/.env 的 CRM_PORT 决定（app_config.resolve_port()），
-#     不再用 -e CRM_PORT 写回 /app/.env，避免创建容器时固化配置
+#     每次启动读取，避免创建容器时固化配置
 set -eu
 
 cd /app

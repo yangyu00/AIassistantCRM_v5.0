@@ -173,7 +173,7 @@
 | 7 个查询任一返回空（或提取出的有效值为空） | `db_empty:{AVL}` |
 | 有效输出全空（交集为空时只看未被取消的段） | `empty_output` |
 
-`query.py` 的统一出口 `_miss(reason)` 打一行 WARNING 后返回 `None`；原因只进日志，不带进任何业务对象。`routing.build_product_object()` 收到 `None` 后继续第 4 步，交给 `selling_point_script.build_selling_point_object()`。因此「诊断失败」与「卖点话术怎么拼」彻底解耦：改维表抽取字段 / 组合方式不会动到诊断代码，改 8 表口径也不会动到卖点话术代码。
+`query.py` 的统一出口 `_miss(reason)` 打一行 WARNING 后返回 `None`；原因只进日志，不带进任何业务对象。`routing.build_product_object()` 收到 `None` 后继续第 4 步，交给 `new_fallback_script.build_new_fallback_object()`，新兜底数据不全再走第 5 步的 `selling_point_script.build_selling_point_object()`。因此「诊断失败」与「兜底话术怎么拼」彻底解耦：改维表抽取字段 / 组合方式不会动到诊断代码，改 8 表口径也不会动到兜底话术代码。
 
 **场景交集为空不属于「诊断不适用」**：不返回 `None`、不进兜底，只打一行 INFO（`empty_intersection`），把 `omit_sections = ("痛点诊断", "切入话术")` 放进 record，由 `ProductInfoByDiagnosis` 传给 `build_output_script(omit=...)` 整段剔除这两段；【资费摘要】【营销话术】【挽留话术】及其标签占位符替换照常。
 
@@ -332,7 +332,7 @@ record 字段固定为 `product_id / telnum / business_name / business_type / fe
 
 1. `need_labels(product_id)`（本层 `routing.py`）决定该 ID 是否查标签：商机回捞、诊断链路与卖点话术模块都要用，控损不用，故除控损外一律返回 `True`。诊断由 `F09629` 动态命中、没有静态 ID 白名单，「会不会落到卖点话术」也要等诊断查完 8 表才知道，在 `product_id` 级别无法预判；请求级提供者保证整请求最多查 1 次 IOP（IOP 客户端内部对「系统繁忙」等瞬时故障的有限次重试属于这一次调用内部，不改变该契约）。
 2. `IopLabelProvider` 在请求内惰性取一次标签，任何失败降级 `{}`；同请求商机 / 诊断 / 卖点话术共用这一份，最多查 1 次 IOP。
-3. 循环外读三次 `dimensions.db`（各 1 次 `mode=ro` 连接、无进程级缓存）：`load_selling_points(所有 productId)` 得 `{product_id: SellingPointRow}`，`load_label_name_mapping()` 得 `{label_id: 显示名}`。两者与 `custom_label_info` 一起传给 `build_product_object()`；工厂按分支只转发：商机对象收标签与维表行并交给 `AuxiliaryPortrait`，诊断取数**只收标签**（不收维表行），控损只收 `record`，**卖点话术收维表行 + 标签 + 显示名映射**，兜底只收维表行用于日志。
+3. 循环外读三次 `dimensions.db`（各 1 次 `mode=ro` 连接、无进程级缓存）：`load_selling_points(所有 productId)` 得 `{product_id: SellingPointRow}`，`load_label_name_mapping()` 得 `{label_id: 显示名}`，`load_new_fallback(所有 productId)` 得 `{product_id: NewFallbackRows}`。三者与 `custom_label_info` 一起传给 `build_product_object()`；工厂按分支只转发：商机对象收标签与维表行并交给 `AuxiliaryPortrait`，诊断取数**只收标签**（不收维表行），控损只收 `record`，新兜底收三表原始行 + 标签，**卖点话术收维表行 + 标签 + 显示名映射**，兜底只收维表行用于日志。
 
 只有商机对象持有 `AuxiliaryPortrait` 组件（组合 + 懒执行 + 实例内缓存）；卖点话术不持有该组件，而是在 `extract_selling_point_fields()` 里用维表 `label_ids` + IOP 返回 + `label_name_mapping` 一次性算出【辅助画像】字符串，放进 record 由 `build_output_script()` 拼出。控损 / 诊断 / 兜底都不拼画像。维表未命中 / 库缺失 / IOP 降级 → 商机与卖点话术的画像都为空、场景不命中；诊断侧是占位符原样保留。
 

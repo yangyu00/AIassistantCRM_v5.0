@@ -13,7 +13,7 @@ AVL_CONF_USER_SCENE = "F09633"     # DWD_MARKET_CONF_USER_SCENE_DS 用户场景
 AVL_TAGID_TAGNAME = "F09635"       # TAGID_TAGNAME 标签ID-标签名（第 8 张表）
 
 # 通用多值分隔符：竖线 / 全角竖线 / 单元格内换行。F09631 / F09632 等话术
-# 维表沿用此口径，刻意不含分号，避免话术正文里的分号被误拆。
+# 刻意不含分号，避免话术正文里的分号被误拆。
 MULTI_VALUE_SPLIT_RE = re.compile(r"[|｜\n]+")
 
 # F09633 专用：SCENE / REASON 各自用分号（半角 ; / 全角 ；）融合多个值，
