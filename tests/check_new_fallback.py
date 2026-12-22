@@ -6,7 +6,7 @@
 
 1. 写入侧 registry.json 与在线侧 db_config 的三张新表声明同步；
 2. 真实 ``dimensions.db`` 取回三表原始行（row_no 还原原表顺序）；
-3. 四段输出与诊断同模板（无【痛点诊断】）、productName / 统计归属；
+3. 四段输出与诊断同模板（无【痛点诊断】）、资费摘要按诊断同口径拆【】、productName / 统计归属；
 4. 切入话术「按表顺序取第一条命中」、营销话术占位符与通用兜底版本；
 5. 缺失判定的各种形态一律返回 ``None``（回落旧兜底）；
 6. 路由顺序：诊断 → 新兜底 → 旧兜底 → ``ProductInfoRaw``。
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -27,7 +28,9 @@ sys.path.insert(0, str(ROOT))
 from call_stat.business import BUSINESS_KEYS                            # noqa: E402
 from local_excel2db.config import load_registry                        # noqa: E402
 from services import db_config, dimensions, routing                    # noqa: E402
-from services.diagnosis.logic import build_output_script               # noqa: E402
+from services.diagnosis.logic import (                                 # noqa: E402
+    build_output_script, split_fee_name,
+)
 from services.new_fallback_script import (                             # noqa: E402
     ProductInfoByNewFallback, build_new_fallback_object,
     extract_new_fallback_fields, select_entry_script,
@@ -66,6 +69,14 @@ def _labels(d):
 def section_titles(script):
     return [t for t in ("痛点诊断", "切入话术", "资费摘要", "营销话术", "挽留话术")
             if f"【{t}】" in script]
+
+
+def fee_summary_of(script):
+    """取【资费摘要】段的正文（红色 span 里的内容），便于逐字符断言。"""
+    m = re.search(
+        r'<span style="color:red;"><strong>【资费摘要】</strong>(.*?)</span>',
+        script)
+    return m.group(1) if m else None
 
 
 def _rows(production=None, entry=(), retain=()):
@@ -127,6 +138,37 @@ def main():
           set(BUSINESS_KEYS) == set(route_keys) | {"raw"},
           f"route={route_keys}")
 
+    print("=== 2b. 资费摘要与诊断同口径拆分 ===")
+    name = "【原价接盘】模组合约190-40"
+
+    def _data(product_name):
+        return _rows(_production(name=product_name),
+                     [_entry(2, script_type="无标签兜底", text="无标签切入")],
+                     [_retain(1)])
+
+    def _fee_summary(product_name):
+        return (extract_new_fallback_fields(PID_A, _data(product_name), {})
+                or {}).get("fee_summary")
+
+    rec = extract_new_fallback_fields(PID_A, _data(name), {})
+    check("productName 仍为「产品名称」原文",
+          rec is not None and rec["business_name"] == name,
+          str((rec or {}).get("business_name")))
+    check("【资费摘要】= 诊断 split_fee_name 的【】外文本",
+          rec is not None and rec["fee_summary"] == split_fee_name(name)[1]
+          == "模组合约190-40", str((rec or {}).get("fee_summary")))
+    script = build_output_script(rec, omit=("痛点诊断",))
+    check("【资费摘要】输出不含【】/资费名称",
+          fee_summary_of(script) == "模组合约190-40"
+          and "【原价接盘】" not in script,
+          str(fee_summary_of(script)))
+    check("无【】的产品名称 → 摘要为全文",
+          _fee_summary("无括号产品名称") == "无括号产品名称")
+    check("ASCII [] 写法同样拆掉",
+          _fee_summary("[权益]铂金会员（标准版）") == "铂金会员（标准版）")
+    check("产品名称只有【资费名称】→ 摘要为空、回落旧兜底",
+          extract_new_fallback_fields(PID_A, _data("【原价接盘】"), {}) is None)
+
     print("=== 3. 真实维表库取数 ===")
     db = db_config.default_dimensions_db()
     if not Path(db).is_file():
@@ -154,6 +196,11 @@ def main():
         check("命中新兜底对象", isinstance(obj, ProductInfoByNewFallback))
         check("productName 取「产品名称」",
               obj.product_name == "【原价接盘】模组合约190-40", obj.product_name)
+        check("【资费摘要】按诊断口径去掉【】、productName 仍是原文",
+              fee_summary_of(obj.output_script) == "模组合约190-40"
+              and obj.product_name == "【原价接盘】模组合约190-40"
+              and "【原价接盘】" not in obj.output_script,
+              str(fee_summary_of(obj.output_script)))
         check("四段顺序、无【痛点诊断】",
               section_titles(obj.output_script)
               == ["切入话术", "资费摘要", "营销话术", "挽留话术"],
@@ -215,6 +262,10 @@ def main():
                            [_retain(1, reason="")])}, PID_A, _labels({TAG_PLAN: 190})),
             ("产品名称为空",
              {PID_A: _rows(_production(name=""),
+                           [_entry(1), _entry(2, "无标签兜底")], [_retain(1)])},
+             PID_A, _labels({TAG_PLAN: 190})),
+            ("产品名称只有【资费名称】、拆后资费摘要为空",
+             {PID_A: _rows(_production(name="【原价接盘】"),
                            [_entry(1), _entry(2, "无标签兜底")], [_retain(1)])},
              PID_A, _labels({TAG_PLAN: 190})),
         ]

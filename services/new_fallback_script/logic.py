@@ -2,15 +2,16 @@
 
 数据来源（由 ``services.dimensions.load_new_fallback()`` 一次只读取回）：
 
-* ``NewFallbackProductionRow``：「最新生产数据」的 `产品名称` → 【资费摘要】
-  与响应 `productName`；`营销话术` JSON → 【营销话术】；
+* ``NewFallbackProductionRow``：「最新生产数据」的 `产品名称` → 响应
+  `productName`（原文）；按诊断同口径拆掉【】后 → 【资费摘要】；
+  `营销话术` JSON → 【营销话术】；
 * ``NewFallbackEntryRow``：「切入话术结果表」的 `判断条件` / `标签ID` /
   `切入话术` → 【切入话术】；
 * ``NewFallbackRetainRow``：「拒绝挽留话术结果表」的 `拒绝原因` /
   `拒绝挽留话术` → 【挽留话术】的 `(拒绝原因, 话术)` 召回。
 
-本模块零 I/O、零第三方依赖（只用标准库 + diagnosis 的占位符正则常量），
-不 import IOP、不查诊断 8 表；标签值由编排层按请求注入。
+本模块零 I/O、零第三方依赖（只用标准库 + diagnosis 的占位符正则常量与
+``split_fee_name``），不 import IOP、不查诊断 8 表；标签值由编排层按请求注入。
 
 **输出格式直接复用诊断的 ``build_output_script(omit=(\"痛点诊断\",))``**：
 四段顺序【切入话术 / 资费摘要 / 营销话术 / 挽留话术】，与诊断链路逐字符
@@ -27,6 +28,7 @@ import json
 import re
 
 from services.diagnosis.constants import TAG_PLACEHOLDER_RE
+from services.diagnosis.logic import split_fee_name
 
 # 切入话术结果表的两种话术类型。
 NO_LABEL_FALLBACK_TYPE = "无标签兜底"
@@ -239,7 +241,8 @@ def extract_new_fallback_fields(product_id, data, custom_label_info=None):
     """三表原始行 → 诊断格式 record；数据不全返回 ``None`` 让路由走旧兜底。
 
     缺失判定：三张表都要有该 `product_id`、必须有「无标签兜底」行、
-    四段（切入 / 资费摘要 / 营销 / 挽留）最终都能产出非空文本。
+    四段（切入 / 资费摘要 / 营销 / 挽留）最终都能产出非空文本；其中
+    【资费摘要】按诊断同口径拆掉【】后再判定，拆完为空即算缺失。
     """
     if data is None:
         return None
@@ -254,7 +257,11 @@ def extract_new_fallback_fields(product_id, data, custom_label_info=None):
         return None
 
     labels = custom_label_info or {}
-    fee_summary = str(getattr(production, "product_name", "") or "").strip()
+    product_name = str(getattr(production, "product_name", "") or "").strip()
+    # 与诊断 ``F09629.BUSINESS_NAME`` 同口径：按【】/[] 拆出资费名称 / 资费摘要，
+    # 资费名称只用于拆分、不输出；productName 仍用「产品名称」原文。
+    # 拆后摘要为空（如产品名称只有「【xxx】」）会在下面判为缺失、回落旧兜底。
+    _, fee_summary = split_fee_name(product_name)
     entry_script = select_entry_script(entry_rows, labels)
     marketing = build_marketing_script(production, labels)
     retain_pairs = build_retain_pairs(retain_rows)
@@ -264,8 +271,8 @@ def extract_new_fallback_fields(product_id, data, custom_label_info=None):
 
     return {
         "product_id": product_id,
-        # productName 取「最新生产数据」的「产品名称」
-        "business_name": fee_summary,
+        # productName 取「最新生产数据」的「产品名称」原文
+        "business_name": product_name,
         "fee_summary": fee_summary,
         "entry_script": entry_script,
         "marketing_scripts": [marketing],
