@@ -159,5 +159,160 @@ def load_selling_points(product_ids) -> dict[str, SellingPointRow]:
         return {}
 
 
-__all__ = ["SellingPointRow", "split_label_ids", "configure",
-           "load_selling_points", "load_label_name_mapping"]
+# ---------------------------------------------------------------------------
+# 新兜底：product_info_and_scripts.xlsx 的三张工作表落进同一个 dimensions.db。
+# 库里只存原始单元格文本（营销话术 JSON / 判断条件 JSON 都不预解析），
+# 拆解与选话术一律放在 services/new_fallback_script/logic.py。
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class NewFallbackProductionRow:
+    """最新生产数据一行：产品名称（→ 资费摘要 / productName）+ 营销话术 JSON。"""
+
+    product_id: str
+    product_name: str
+    marketing_script_json: str
+
+
+@dataclass(frozen=True)
+class NewFallbackEntryRow:
+    """切入话术结果表一行；row_no 还原原表顺序。"""
+
+    row_no: int
+    product_id: str
+    script_type: str
+    label_id: str
+    condition_json: str
+    entry_script: str
+
+
+@dataclass(frozen=True)
+class NewFallbackRetainRow:
+    """拒绝挽留话术结果表一行；拒绝原因用于挽留段的加粗前缀。"""
+
+    row_no: int
+    product_id: str
+    reject_reason: str
+    retain_script: str
+
+
+@dataclass(frozen=True)
+class NewFallbackRows:
+    """一个 product_id 在三张新兜底表里的原始行集合。"""
+
+    production: NewFallbackProductionRow | None
+    entry: tuple[NewFallbackEntryRow, ...]
+    retain: tuple[NewFallbackRetainRow, ...]
+
+
+_NF_TABLES = (
+    (db_config.NEW_FALLBACK_PRODUCTION_TABLE,
+     db_config.NEW_FALLBACK_PRODUCTION_COLUMNS, "product_id"),
+    (db_config.NEW_FALLBACK_ENTRY_TABLE,
+     db_config.NEW_FALLBACK_ENTRY_COLUMNS, "row_no"),
+    (db_config.NEW_FALLBACK_RETAIN_TABLE,
+     db_config.NEW_FALLBACK_RETAIN_COLUMNS, "row_no"),
+)
+
+
+def load_new_fallback(product_ids) -> dict[str, NewFallbackRows]:
+    """按全部 ``product_id`` 一次 ``mode=ro`` 连接读新兜底三表。
+
+    返回 ``{product_id: NewFallbackRows}``；三表任一缺表 / 列漂移 / 库缺失 /
+    查询异常都降级 ``{}``（新兜底不命中 → 路由继续走旧兜底），不抛给在线接口。
+    去重保序、IN 列表按 500 分块，与其它维表读取口径一致。
+    """
+    ids, seen = [], set()
+    for pid in product_ids:
+        s = str(pid).strip()
+        if s and s not in seen:
+            seen.add(s)
+            ids.append(s)
+    if not ids:
+        return {}
+
+    db = _db_path()
+    if not Path(db).is_file():
+        _warn(f"新兜底维表库不存在: {db}")
+        return {}
+
+    try:
+        conn = sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            # 老库 / 未重灌的库没有这三张表时整层降级，避免半套数据拼出带「无」的话术。
+            for table, cols, _ in _NF_TABLES:
+                actual = {r[1] for r in conn.execute(
+                    f"PRAGMA table_info({table})")}
+                missing = set(cols) - actual
+                if missing:
+                    _warn(f"新兜底表 {table} 不存在或缺少列 {sorted(missing)}，"
+                          f"降级为不命中")
+                    return {}
+
+            gathered = {table: [] for table, _, _ in _NF_TABLES}
+            for start in range(0, len(ids), _CHUNK):
+                chunk = ids[start:start + _CHUNK]
+                placeholders = ", ".join("?" for _ in chunk)
+                for table, cols, order in _NF_TABLES:
+                    quoted = ", ".join(cols)
+                    sql = (f"SELECT {quoted} FROM {table} "
+                           f"WHERE product_id IN ({placeholders}) "
+                           f"ORDER BY {order}")
+                    gathered[table].extend(conn.execute(sql, tuple(chunk)))
+
+            out: dict[str, NewFallbackRows] = {}
+
+            def bucket(pid):
+                return out.setdefault(pid, NewFallbackRows(None, (), ()))
+
+            ptable = db_config.NEW_FALLBACK_PRODUCTION_TABLE
+            etable = db_config.NEW_FALLBACK_ENTRY_TABLE
+            rtable = db_config.NEW_FALLBACK_RETAIN_TABLE
+            for row in gathered[ptable]:
+                d = dict(zip(db_config.NEW_FALLBACK_PRODUCTION_COLUMNS, row))
+                pid = str(d.get("product_id") or "").strip()
+                if not pid:
+                    continue
+                cur = bucket(pid)
+                out[pid] = NewFallbackRows(
+                    NewFallbackProductionRow(
+                        pid, str(d.get("product_name") or ""),
+                        str(d.get("marketing_script_json") or "")),
+                    cur.entry, cur.retain)
+            for row in gathered[etable]:
+                d = dict(zip(db_config.NEW_FALLBACK_ENTRY_COLUMNS, row))
+                pid = str(d.get("product_id") or "").strip()
+                if not pid:
+                    continue
+                cur = bucket(pid)
+                out[pid] = NewFallbackRows(
+                    cur.production, cur.entry + (NewFallbackEntryRow(
+                        int(d.get("row_no") or 0), pid,
+                        str(d.get("script_type") or "").strip(),
+                        str(d.get("label_id") or "").strip(),
+                        str(d.get("condition_json") or ""),
+                        str(d.get("entry_script") or "")),), cur.retain)
+            for row in gathered[rtable]:
+                d = dict(zip(db_config.NEW_FALLBACK_RETAIN_COLUMNS, row))
+                pid = str(d.get("product_id") or "").strip()
+                if not pid:
+                    continue
+                cur = bucket(pid)
+                out[pid] = NewFallbackRows(
+                    cur.production, cur.entry, cur.retain + (NewFallbackRetainRow(
+                        int(d.get("row_no") or 0), pid,
+                        str(d.get("reject_reason") or ""),
+                        str(d.get("retain_script") or "")),))
+            return out
+        finally:
+            conn.close()
+    except Exception as e:
+        _error(f"读取新兜底维表失败: {e}")
+        return {}
+
+
+__all__ = [
+    "SellingPointRow", "split_label_ids", "configure",
+    "load_selling_points", "load_label_name_mapping",
+    "NewFallbackProductionRow", "NewFallbackEntryRow",
+    "NewFallbackRetainRow", "NewFallbackRows", "load_new_fallback",
+]

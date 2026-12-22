@@ -4,18 +4,20 @@
 
 ``BUSINESS_KEYS`` 与 ``services/routing.py::BUSINESS_KEY_BY_TYPE`` 是同一套口径的
 两份声明（路由侧决定「对象属于哪类业务」，统计侧决定「查询返回哪些列」），
-改动时必须同步，见 ``call_stat/Readme.md`` 第 1 节。
+改动时必须同步，见 ``call_stat/Readme.md`` 第 1 节。新增「新兜底」后由 5 个
+key 扩到 6 个；`call_business_sum` 以 `(date, business)` 为键，无需改表结构。
 """
 from __future__ import annotations
 
 import re
 
-# 五类路由（四类业务 + 兜底）的固定统计口径，顺序即 byBusiness / CSV 的列顺序。
+# 六类路由（五类业务 + 兜底）的固定统计口径，顺序即 byBusiness / CSV 的列顺序。
 BUSINESS_KEYS = (
     "opportunity_recall",   # 商机回捞：F09554 / F09555 / F09556
     "loss_control",         # 控损：F09591
     "diagnosis",            # 诊断：8 表（7 表关联 + F09635 标签反查）
-    "selling_point",        # 卖点维表话术：dimensions.db 的 selling_points 一行
+    "new_fallback",         # 新兜底：product_info_and_scripts.xlsx 三表
+    "selling_point",        # 旧兜底（卖点维表话术）：dimensions.db 的 selling_points 一行
     "raw",                  # 兜底 ProductInfoRaw，响应 code: "2"
 )
 

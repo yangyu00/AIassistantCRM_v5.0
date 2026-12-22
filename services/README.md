@@ -20,45 +20,48 @@
 | 层 | 文件 | 职责 |
 |---|---|---|
 | 包根 | `__init__.py` | 公共 API，`__getattr__` 延迟导出 |
-| 读取配置 | `db_config.py` | `AVL_DB_SPECS`（12 个 AVL 的 db 文件、查询键、排序、分表）、`TABLE_SCHEMAS`（列顺序与类型）、`SELLING_POINTS_*`（卖点维表列）、`shard_index()` / `table_name()`、`load()` / `validate()` |
+| 读取配置 | `db_config.py` | `AVL_DB_SPECS`（12 个 AVL 的 db 文件、查询键、排序、分表）、`TABLE_SCHEMAS`（列顺序与类型）、`SELLING_POINTS_*`（卖点维表列）、`NEW_FALLBACK_*`（新兜底三表列）、`shard_index()` / `table_name()`、`load()` / `validate()` |
 | 配置说明 | `.env.example` | 键注释模板；实际生效文件是随仓库提交的 `.env`，缺文件 / 缺键回落 `db_config.py` 代码内默认值 |
-| 公共基类 / 画像组件 | `product_info_raw.py` | `ProductInfoBase`（最小公共形状）、`AuxiliaryPortrait`（商机专属，组合）、`ProductInfoRaw`（第 5 类兜底对象）、`build_auxiliary_portrait()` |
+| 公共基类 / 画像组件 | `product_info_raw.py` | `ProductInfoBase`（最小公共形状）、`AuxiliaryPortrait`（商机专属，组合）、`ProductInfoRaw`（第 6 类兜底对象）、`build_auxiliary_portrait()` |
 | 业务库读取侧 | `reader.py` | `query` / `query_many` / `query_in`；只认 AVL 前缀 |
-| 卖点维表读取侧 | `dimensions.py` | `load_selling_points()` / `split_label_ids()`；`product_id → label_ids / product_name / selling_point / fallback_script / match_result / tag_*` |
-| 路由 | `routing.py` | `product_id → AVL` 两张静态表、`need_labels()`、`build_product_object()` |
+| 维表读取侧 | `dimensions.py` | `load_selling_points()` / `split_label_ids()`；`load_label_name_mapping()`；`load_new_fallback()`（新兜底三表原始行，按 `row_no` 还原原表顺序） |
+| 路由 | `routing.py` | `product_id → AVL` 两张静态表、`need_labels()`、`build_product_object()`（六类路由）、`BUSINESS_OBJECT_TYPES` / `BUSINESS_KEY_BY_TYPE` |
 | 商机回捞 | `opportunity_recall/` | 四段话术 + 辅助画像 |
 | 控损 | `loss_control/` | `strategy_name` 自定义标签 → HTML；`parse_custom_tags()` 为模块级纯函数 |
 | 诊断 | `diagnosis/` | **只认 8 张表**：取数、纯逻辑、五段话术对象、口径常量；不读卖点维表、不做兜底 |
-| 卖点维表话术 | `selling_point_script/` | **与诊断平级的第四类业务**：消费维表一行 + 请求级 IOP 返回 + `label_name_mapping`，复现上一版 `ProductInfoRewrite` 的 HTML 形状（唯一差异：出口把全部换行转成 `<br>`）；字段抽取与话术组合各自单点可改；不读诊断 8 表、不做 `#标签名&` 替换 |
+| 新兜底 | `new_fallback_script/` | **诊断与旧兜底之间新增的一层**：消费 `product_info_and_scripts.xlsx` 三张表原始行 + 请求级 IOP 标签，按诊断同款四段模板输出（无【痛点诊断】）；数据不全返回 `None` 继续走旧兜底 |
+| 旧兜底（卖点维表话术） | `selling_point_script/` | **与诊断平级的第五类业务**：消费维表一行 + 请求级 IOP 返回 + `label_name_mapping`，复现上一版 `ProductInfoRewrite` 的 HTML 形状（唯一差异：出口把全部换行转成 `<br>`）；字段抽取与话术组合各自单点可改；不读诊断 8 表、不做 `#标签名&` 替换 |
 
-四类业务包以业务名命名，包内 `rewrite.py` 承载业务对象、`__init__.py` 显式导出。诊断与卖点话术**互不 import**：诊断的话术拼接只需要 8 张表，卖点话术的组合只需要维表一行，两边的数据源与字段集完全不重叠。
+五类业务包以业务名命名，包内 `rewrite.py` 承载业务对象、`__init__.py` 显式导出。诊断与旧兜底**互不 import**：诊断的话术拼接只需要 8 张表，旧兜底的组合只需要维表一行，两边的数据源与字段集完全不重叠；**新兜底刻意单向复用** `diagnosis/logic.py::build_output_script` 与 `TAG_PLACEHOLDER_RE`，以保证输出格式逐字符一致，诊断本身不感知新兜底。
 
-**对象模型**：五类对象（四类业务 + 第 5 类兜底）只继承极简 `ProductInfoBase`（`product_id` / `product_name` / `output_script` + 统一日志头）；辅助画像用组合挂在商机对象的 `AuxiliaryPortrait` 上，结果只缓存在该组件实例上。控损 / 诊断 / 卖点话术 / 兜底对象不持有画像、标签、维表属性。基类通过 `_extra_str_lines()` 钩子统一拼装公共日志行。
+**对象模型**：六类对象（五类业务 + 第 6 类兜底）只继承极简 `ProductInfoBase`（`product_id` / `product_name` / `output_script` + 统一日志头）；辅助画像用组合挂在商机对象的 `AuxiliaryPortrait` 上，结果只缓存在该组件实例上。控损 / 诊断 / 新兜底 / 旧兜底 / 兜底对象不持有画像、标签、维表属性。基类通过 `_extra_str_lines()` 钩子统一拼装公共日志行。
 
 | 业务 | 对外 API | 定义位置 |
 |---|---|---|
 | 商机回捞 | `ProductInfoByOpportunityRecall` | `opportunity_recall/rewrite.py` |
 | 控损 | `ProductInfoByLossControl` | `loss_control/rewrite.py` |
 | 诊断 | `ProductInfoByDiagnosis` / `build_diagnosis_record()` | `diagnosis/rewrite.py` / `query.py` |
-| 卖点维表话术 | `ProductInfoBySellingPoint` / `build_selling_point_object()` | `selling_point_script/rewrite.py` |
+| 新兜底 | `ProductInfoByNewFallback` / `build_new_fallback_object()` | `new_fallback_script/rewrite.py` |
+| 旧兜底（卖点维表话术） | `ProductInfoBySellingPoint` / `build_selling_point_object()` | `selling_point_script/rewrite.py` |
 
-## 3. 五类路由（四类业务 + 兜底，顺序不可调换）
+## 3. 六类路由（五类业务 + 兜底，顺序不可调换）
 
-`build_product_object(product_id, telnum, *, custom_label_info, selling_points, label_name_mapping=None)` 是唯一对象工厂；`main.py` 用 `isinstance(obj, BUSINESS_OBJECT_TYPES)` 判 `code`（`"0"` 带话术 / `"2"` 空话术）。
+`build_product_object(product_id, telnum, *, custom_label_info, selling_points, label_name_mapping=None, new_fallback=None)` 是唯一对象工厂；`main.py` 用 `isinstance(obj, BUSINESS_OBJECT_TYPES)` 判 `code`（`"0"` 带话术 / `"2"` 空话术）。
 
 | 顺序 | 条件 | 数据源 | 对象 |
 |---|---|---|---|
 | 1 | 商机回捞 3 个 ID：`202608041615335173/172/174` → `F09554/F09555/F09556` | `reader.query(avl, telnum)` | `ProductInfoByOpportunityRecall` |
 | 2 | 控损 1 个 ID：`202609180955095402` → `F09591`，命中即返回 | `reader.query(avl, telnum)` | `ProductInfoByLossControl` |
 | 3 | 诊断（由 `F09629` 动态命中，无静态 ID 白名单） | `diagnosis.build_diagnosis_record()`：8 表（7 表关联 + `F09635` 标签反查）；任一环节为空返回 `None`；场景交集为空仍返回 record、取消两段输出 | `ProductInfoByDiagnosis` |
-| 4 | 诊断返回 `None`（或前面都没命中） | `selling_point_script.build_selling_point_object(product_id, selling_points, custom_label_info, label_name_mapping)`：只消费维表一行 + 请求级 IOP 返回 + 标签显示名映射 | `ProductInfoBySellingPoint` |
-| 5 | 其余 | — | `ProductInfoRaw`（兜底，`code: "2"`） |
+| 4 | 诊断返回 `None`（或前面都没命中） | `new_fallback_script.build_new_fallback_object(product_id, new_fallback, custom_label_info)`：三张新兜底表原始行 + 请求级 IOP 标签；数据不全返回 `None` | `ProductInfoByNewFallback` |
+| 5 | 新兜底返回 `None`（或前面都没命中） | `selling_point_script.build_selling_point_object(product_id, selling_points, custom_label_info, label_name_mapping)`：只消费维表一行 + 请求级 IOP 返回 + 标签显示名映射 | `ProductInfoBySellingPoint` |
+| 6 | 其余 | — | `ProductInfoRaw`（兜底，`code: "2"`） |
 
-- 业务库未就绪（`reader.query` 返回 `{}`）时按空记录出话术：商机仍输出四段（各段填「无」），控损输出「无历史话术记录」，都不落到诊断 / 卖点话术 / 兜底，也不抛 500。
-- 诊断不维护静态映射：`F09629`（`DIM_MARKET_PRODUCT_BUSINESS_ONCE`）本身即「产品ID → 策略 / 产品」映射表。**诊断只认自己的 8 张表**：7 表关联任一为空、有效输出全空时返回 `None` 并打一行 WARNING，由路由层继续询问平级的卖点话术模块，诊断自己不拼任何维表话术。**场景交集为空不返回 `None`**：跳过 F09627 / F09630，把【痛点诊断】【切入话术】两段整段取消（连「无」都不输出），其余三段照常输出，仍 `code: "0"`、不落兜底。
-- 卖点话术模块只按 `product_id` 取维表一行：**维表里没有该 `product_id`，或有该行但 `product_name` 为空**时返回 `None`，才落第 5 类 `code: "2"`（边界见第 6 节）。
+- 业务库未就绪（`reader.query` 返回 `{}`）时按空记录出话术：商机仍输出四段（各段填「无」），控损输出「无历史话术记录」，都不落到诊断 / 新兜底 / 旧兜底 / 兜底，也不抛 500。
+- 诊断不维护静态映射：`F09629`（`DIM_MARKET_PRODUCT_BUSINESS_ONCE`）本身即「产品ID → 策略 / 产品」映射表。**诊断只认自己的 8 张表**：7 表关联任一为空、有效输出全空时返回 `None` 并打一行 WARNING，由路由层先询问**新兜底**、再询问**旧兜底**（卖点话术），诊断自己不拼任何维表话术。**场景交集为空不返回 `None`**：跳过 F09627 / F09630，把【痛点诊断】【切入话术】两段整段取消（连「无」都不输出），其余三段照常输出，仍 `code: "0"`、不落兜底。
+- 卖点话术模块只按 `product_id` 取维表一行：**维表里没有该 `product_id`，或有该行但 `product_name` 为空**时返回 `None`，才落第 6 类 `code: "2"`（边界见第 6 节）。
 - `product_id → AVL 前缀` 的两张静态表在 `routing.py` 唯一维护；`reader` 只按 `db_config` 声明的 `{project}/{AVL}.db` 定位。
-- `selling_points` 由 `main.py` 在循环外调一次 `dimensions.load_selling_points()` 批量查回，只透传给对象工厂，不参与路由判定；诊断分支只收 `custom_label_info`，卖点话术分支收维表行 + `custom_label_info` + `label_name_mapping`（见第 7 节）。
+- `selling_points` 由 `main.py` 在循环外调一次 `dimensions.load_selling_points()` 批量查回，只透传给对象工厂，不参与路由判定；诊断分支只收 `custom_label_info`，新兜底分支收三表原始行 + `custom_label_info`，旧兜底分支收维表行 + `custom_label_info` + `label_name_mapping`（见第 7 节）。
 
 ## 4. 业务库读取侧：`reader.py` + `db_config.py`
 
@@ -111,7 +114,7 @@
 
 ## 5. 卖点维表读取侧：`dimensions.py`
 
-`main.py` 每请求读两次 `dimensions.db`（各 1 次 `mode=ro` 连接、无进程级缓存）：`load_selling_points(product_ids)` 按本次全部 `productId` 批量 `IN` 查 `selling_points`，返回 `{product_id: SellingPointRow}`；`load_label_name_mapping()` 全表读 `label_name_mapping`，返回 `{label_id: 营销助手显示名字}`。
+`main.py` 每请求读三次 `dimensions.db`（各 1 次 `mode=ro` 连接、无进程级缓存）：`load_selling_points(product_ids)` 按本次全部 `productId` 批量 `IN` 查 `selling_points`，返回 `{product_id: SellingPointRow}`；`load_label_name_mapping()` 全表读 `label_name_mapping`，返回 `{label_id: 营销助手显示名字}`；`load_new_fallback(product_ids)` 一次连接读新兜底三表，返回 `{product_id: NewFallbackRows}`。
 
 | 项 | 口径（均在 `db_config.py` 声明） |
 |---|---|
@@ -126,7 +129,7 @@
 
 `SellingPointRow` 只把「标签ID」拆成 `label_ids`；`fallback_script` / `tag_texts` / `match_result` 都是库里的原始文本。
 
-- 每请求 2 次只读连接（`selling_points` 按 ID 批量、`label_name_mapping` 全表）、不做进程级缓存：写入侧按固定间隔整表覆盖，缓存会让新维表不生效；同一请求内靠返回的 dict 复用，重复 ID 只查一次。
+- 每请求 3 次只读连接（`selling_points` 按 ID 批量、`label_name_mapping` 全表、新兜底三表按 ID 批量）、不做进程级缓存：写入侧按固定间隔整表覆盖，缓存会让新维表不生效；同一请求内靠返回的 dict 复用，重复 ID 只查一次。
 - 列名走 `db_config` 白名单、值一律参数绑定，IN 列表按 500 分块。
 - `split_label_ids()`：换行 / 竖线 / 逗号 / 分号（含全角）→ 去空、保序、去重。
 - 库不存在 / 表缺失 / 必需列漂移 / 查询异常 → 打日志并降级 `{}`；未命中的 `product_id` 不在返回 dict 中。商机辅助画像为空，卖点话术模块无行可用（落 `code: "2"`）；`label_name_mapping` 表缺失 / 列漂移同样降级 `{}`，此时辅助画像直接用 IOP 原名，输出结构不变。都不抛给在线接口。
@@ -217,7 +220,44 @@
 
 以后要「改变从卖点维表中抽取的信息」只改 `extract_selling_point_fields()`，要「进行不同的组合」只改 `build_output_script()`，两者互不影响，也不会牵动诊断。
 
-### 6.3 实现级口径
+### 6.3 新兜底（`services/new_fallback_script/`）：诊断与旧兜底之间的一层
+
+数据源是 `excels/product_info_and_scripts.xlsx` 的三张工作表，经 `local_excel2db`
+注册进同一个 `dimensions.db`；在线侧由 `dimensions.load_new_fallback(全部 productId)`
+一次 `mode=ro` 连接批量取回原始行（按 `row_no` 升序 = 原表顺序），透传给工厂。
+注释与文档里这层称为**新兜底**，原来的 `selling_point_script` 称为**旧兜底**。
+
+| 文件 | 职责 |
+|---|---|
+| `logic.py` | 纯函数零 I/O：`parse_conditions()` / `evaluate_condition()`（求「判断条件」）、`select_entry_script()`（按表顺序取第一条命中）、`build_marketing_script()`（营销话术 JSON + `#标签ID&` 替换）、`build_retain_pairs()`、`extract_new_fallback_fields()`（唯一抽取点 + 完整性判定） |
+| `rewrite.py` | `ProductInfoByNewFallback` + `build_new_fallback_object()`（数据不全返回 `None`） |
+
+**四段取值**（`product_id` 在三张表里精确匹配）：
+
+| 段 | 工作表 | 取值与使用 |
+|---|---|---|
+| 【切入话术】 | `切入话术结果表` | 取该 pid 全部行的 `切入话术`（含「无标签兜底」行）；按 `标签ID` 查用户标签值、满足该行 `判断条件` 即可选用，**多条命中按表顺序取第一条**；均未命中用 `话术类型=无标签兜底` 的话术 |
+| 【资费摘要】 | `最新生产数据` | 直接取 `产品名称` 原文；同时作为响应 `productName` |
+| 【营销话术】 | `最新生产数据` | 把 `营销话术` 单元格解析成 JSON，读 `个性化主版本话术` / `通用兜底版本话术`；把个性化段里每个 `#标签ID&` 换成用户标签值并保留原文单位，**任一标签值缺失时整段改用通用兜底版本**；`生成状态 != success` 视为缺失 |
+| 【挽留话术】 | `拒绝挽留话术结果表` | 取该 pid 全部行的 `拒绝挽留话术`，召回多行随机选取一行输出（无需匹配客户原话）；`拒绝原因` 作为诊断模板里的加粗前缀 |
+
+**输出格式**：直接调用 `diagnosis/logic.py::build_output_script(record, omit=("痛点诊断",))`。
+四段顺序 `切入话术 → 资费摘要 → 营销话术 → 挽留话术`，与诊断链路同一套 HTML
+模板（标题标蓝、资费摘要整段标红、段间 `<br>`、挽留段 `<strong>拒绝原因：</strong>话术`
+且原因不标蓝）；**唯一结构差异就是不出【痛点诊断】**。空值判定在进模板之前完成，
+因为诊断模板对空值填「无」。
+
+**不适用（返回 `None` → 路由继续走旧兜底）**：三张表任一没有该 `product_id`；
+四段（切入 / 资费摘要 / 营销 / 挽留）任一最终产出空文本；`生成状态 != success`；
+缺少「无标签兜底」行；营销话术 JSON 非法；切入 / 挽留行的必需列为空。
+
+与诊断链路的内容差异（不影响格式）：占位符是 `#标签ID&`（直接是 IOP 的
+ITEMCODE）而非 `#标签名&`，不查 `F09635`；资费摘要是 `产品名称` 原文而非
+`BUSINESS_NAME` 去掉【】后的剩余文本；营销段是单段而非多行召回；切入段靠标签
+表达式而非场景交集 + RN 优先级；没有「场景交集为空再取消【切入话术】」的特例；
+标签值缺失时整段换通用兜底版本，而诊断是占位符原样保留。
+
+### 6.4 实现级口径
 
 仅靠上面的概要无法复现逐字符行为，下面是代码里的精确口径。
 
@@ -292,7 +332,7 @@ record 字段固定为 `product_id / telnum / business_name / business_type / fe
 
 1. `need_labels(product_id)`（本层 `routing.py`）决定该 ID 是否查标签：商机回捞、诊断链路与卖点话术模块都要用，控损不用，故除控损外一律返回 `True`。诊断由 `F09629` 动态命中、没有静态 ID 白名单，「会不会落到卖点话术」也要等诊断查完 8 表才知道，在 `product_id` 级别无法预判；请求级提供者保证整请求最多查 1 次 IOP（IOP 客户端内部对「系统繁忙」等瞬时故障的有限次重试属于这一次调用内部，不改变该契约）。
 2. `IopLabelProvider` 在请求内惰性取一次标签，任何失败降级 `{}`；同请求商机 / 诊断 / 卖点话术共用这一份，最多查 1 次 IOP。
-3. 循环外读两次 `dimensions.db`（各 1 次 `mode=ro` 连接、无进程级缓存）：`load_selling_points(所有 productId)` 得 `{product_id: SellingPointRow}`，`load_label_name_mapping()` 得 `{label_id: 显示名}`。两者与 `custom_label_info` 一起传给 `build_product_object()`；工厂按分支只转发：商机对象收标签与维表行并交给 `AuxiliaryPortrait`，诊断取数**只收标签**（不收维表行），控损只收 `record`，**卖点话术收维表行 + 标签 + 显示名映射**，兜底只收维表行用于日志。
+3. 循环外读三次 `dimensions.db`（各 1 次 `mode=ro` 连接、无进程级缓存）：`load_selling_points(所有 productId)` 得 `{product_id: SellingPointRow}`，`load_label_name_mapping()` 得 `{label_id: 显示名}`。两者与 `custom_label_info` 一起传给 `build_product_object()`；工厂按分支只转发：商机对象收标签与维表行并交给 `AuxiliaryPortrait`，诊断取数**只收标签**（不收维表行），控损只收 `record`，**卖点话术收维表行 + 标签 + 显示名映射**，兜底只收维表行用于日志。
 
 只有商机对象持有 `AuxiliaryPortrait` 组件（组合 + 懒执行 + 实例内缓存）；卖点话术不持有该组件，而是在 `extract_selling_point_fields()` 里用维表 `label_ids` + IOP 返回 + `label_name_mapping` 一次性算出【辅助画像】字符串，放进 record 由 `build_output_script()` 拼出。控损 / 诊断 / 兜底都不拼画像。维表未命中 / 库缺失 / IOP 降级 → 商机与卖点话术的画像都为空、场景不命中；诊断侧是占位符原样保留。
 
@@ -300,12 +340,15 @@ record 字段固定为 `product_id / telnum / business_name / business_type / fe
 
 | 触发 | 行为 |
 |---|---|
-| 业务库缺失 / 查询异常 | `reader` 返回 `{}` / `[]`；商机 / 控损按空记录出话术（仍 `code: "0"`），诊断返回 `None` → 卖点话术模块，API 不 500 |
+| 业务库缺失 / 查询异常 | `reader` 返回 `{}` / `[]`；商机 / 控损按空记录出话术（仍 `code: "0"`），诊断返回 `None` → 新兜底 → 旧兜底，API 不 500 |
 | 分表 AVL 的 `where` 缺标量 `product_no` | `reader` 返回 `[]`（不广播、不抛异常） |
-| `F09633` 分表数改动但未重灌全量 | 号码落到其它分表查不到 → 诊断返回 `None` → 卖点话术模块 |
-| 诊断 7 个查询任一为空 / 有效输出全空 | 诊断返回 `None`；路由改问平级的卖点话术模块，按上一版格式输出（辅助画像 / 切入 / 卖点 / 挽留），`code: "0"` |
+| `F09633` 分表数改动但未重灌全量 | 号码落到其它分表查不到 → 诊断返回 `None` → 新兜底 → 旧兜底 |
+| 诊断 7 个查询任一为空 / 有效输出全空 | 诊断返回 `None`；路由先问**新兜底**（诊断同款四段），新兜底数据不全才问**旧兜底**（辅助画像 / 切入 / 卖点 / 挽留），都是 `code: "0"` |
+| 新兜底三表无该 `product_id` / 四段任一为空 / `生成状态 != success` / 缺「无标签兜底」行 | 新兜底返回 `None` → 继续使用旧兜底逻辑（不输出带「无」的四段话术） |
+| 新兜底维表缺表 / 列漂移 / 查询异常 | `load_new_fallback()` 降级 `{}` → 新兜底整体不命中 → 旧兜底 |
+| 新兜底营销话术的 `#标签ID&` 取不到标签值 | 整段改用「通用兜底版本话术」；通用兜底也为空则视为缺失 → 旧兜底 |
 | 场景交集为空 | 诊断仍返回对象（`code: "0"`），整段取消【痛点诊断】【切入话术】，【资费摘要】【营销话术】【挽留话术】照常输出，不进兜底 |
-| 维表里没有该 `product_id`，或该行产品名称为空 | 卖点话术模块返回 `None` → 落 `ProductInfoRaw`（`code: "2"`） |
+| 维表里没有该 `product_id`，或该行产品名称为空 | 旧兜底返回 `None` → 落 `ProductInfoRaw`（`code: "2"`） |
 | 卖点话术原文为空 /「匹配结果2」为空 | 「匹配结果2」为空时仅当「兜底话术」为空且「标签0」非空才回退「标签0」原文输出兜底组，其余情况切入 / 挽留段整段不出现、只留【卖点】；不填「无」，不回退其它「标签N」 |
 | IOP 标签失败 | `main.py` 降级 `{}` 注入；商机画像为空，诊断三类话术里的 `#标签名&` 原样保留；卖点话术辅助画像为空、场景不命中 → 用「兜底话术」，输出结构不变 |
 | 卖点维表库缺失 / 表或列漂移 / 查询异常 | `dimensions` 降级 `{}`，商机辅助画像为空，卖点话术无行可用 → `code: "2"`，其余话术段照常 |
@@ -314,11 +357,11 @@ record 字段固定为 `product_id / telnum / business_name / business_type / fe
 
 ## 9. 话术 HTML 精确模板与解析规则
 
-本节是逐字符规格：四类业务对象的 `output_script` 由各自的 `rewrite.py` / `logic.py` 拼出，库里只存原始文本，所有 HTML 都在这里生成。诊断与卖点话术的模板刻意各自实现，互不复用，方便后者独立改组合。
+本节是逐字符规格：五类业务对象的 `output_script` 由各自的 `rewrite.py` / `logic.py` 拼出，库里只存原始文本，所有 HTML 都在这里生成。诊断与旧兜底的模板刻意各自实现、互不复用，方便后者独立改组合；**新兜底反过来复用诊断模板**，以保证与诊断同格式。
 
 **公共形状（`services/product_info_raw.py`）**
 
-`ProductInfoBase(product_id, product_name=None, output_script="无")`；`__str__` 输出 `Product ID / Product Name / 子类 _extra_str_lines() / output_script` 四部分日志行。`ProductInfoRaw`（第 5 类兜底）的 `product_name` 取维表行的 `product_name`（可能非空）、`output_script="无"`；但 `main.py` 对非业务对象**强制**输出 `{"productName": "", "script": "", "code": "2"}`，所以 `code` 只能按对象类型判定。
+`ProductInfoBase(product_id, product_name=None, output_script="无")`；`__str__` 输出 `Product ID / Product Name / 子类 _extra_str_lines() / output_script` 四部分日志行。`ProductInfoRaw`（第 6 类兜底）的 `product_name` 取维表行的 `product_name`（可能非空）、`output_script="无"`；但 `main.py` 对非业务对象**强制**输出 `{"productName": "", "script": "", "code": "2"}`，所以 `code` 只能按对象类型判定。
 
 `build_auxiliary_portrait(queried_label_nvs)`：逐项 `f'{label_name}: <strong><span style="color:blue;">{label_value}</span></strong>; '`，跳过 `None` 项与空 `label_value`；非空时前置 `【辅助画像】` 并 `rstrip('; ')`；空输入返回空串，商机话术不追加该段。
 

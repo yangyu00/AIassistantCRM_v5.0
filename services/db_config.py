@@ -200,6 +200,22 @@ SELLING_POINTS_SCHEMA: Final = tuple(
 LABEL_NAME_MAPPING_TABLE: Final = "label_name_mapping"
 LABEL_NAME_MAPPING_COLUMNS: Final = ("label_id", "display_name")
 
+# 新兜底（product_info_and_scripts.xlsx 的三张工作表 → dimensions.db 三张表）。
+# 写入侧在 local_excel2db/registry.json 里独立注册同一组表名 / 列名；在线侧
+# 这里只声明自己 SELECT 的列顺序，磁盘上的 dimensions.db 是唯一交集。
+# row_no 是写入侧给「一 product_id 多行」工作表注入的 1-based 数据行序号，
+# 在线侧按它 ORDER BY 还原原表顺序（切入话术「按表顺序取第一条命中」）。
+NEW_FALLBACK_PRODUCTION_TABLE: Final = "new_fallback_production"
+NEW_FALLBACK_PRODUCTION_COLUMNS: Final = (
+    "product_id", "product_name", "marketing_script_json")
+NEW_FALLBACK_ENTRY_TABLE: Final = "new_fallback_entry"
+NEW_FALLBACK_ENTRY_COLUMNS: Final = (
+    "row_no", "product_id", "script_type", "label_id",
+    "condition_json", "entry_script")
+NEW_FALLBACK_RETAIN_TABLE: Final = "new_fallback_retain"
+NEW_FALLBACK_RETAIN_COLUMNS: Final = (
+    "row_no", "product_id", "reject_reason", "retain_script")
+
 
 # 四、分表口径与表名（物理布局；写入侧独立实现了同样的规则）
 def shard_index(product_no, num_tables: int) -> int:
@@ -449,6 +465,9 @@ __all__ = [
     "SELLING_POINTS_TAG_COLUMNS", "SELLING_POINTS_SELECT_COLUMNS",
     "SELLING_POINTS_SCHEMA",
     "LABEL_NAME_MAPPING_TABLE", "LABEL_NAME_MAPPING_COLUMNS",
+    "NEW_FALLBACK_PRODUCTION_TABLE", "NEW_FALLBACK_PRODUCTION_COLUMNS",
+    "NEW_FALLBACK_ENTRY_TABLE", "NEW_FALLBACK_ENTRY_COLUMNS",
+    "NEW_FALLBACK_RETAIN_TABLE", "NEW_FALLBACK_RETAIN_COLUMNS",
     "shard_index", "table_name",
     "DbProfile", "ReadConfig", "load", "default_dimensions_db", "validate",
 ]

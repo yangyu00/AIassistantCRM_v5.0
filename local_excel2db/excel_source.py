@@ -47,6 +47,9 @@ class OpenpyxlExcelSource:
 
             positions = []
             for c in spec.columns:
+                if c.row_ordinal:
+                    positions.append(None)
+                    continue
                 if c.column_index is not None:
                     pos = c.column_index - 1
                     if pos >= len(header):
@@ -64,9 +67,14 @@ class OpenpyxlExcelSource:
             pk_idx = [by_name[k] for k in spec.primary_key]
 
             out, skipped_empty, duplicated = {}, 0, 0
-            for row in rows:
+            for ordinal, row in enumerate(rows, 1):
                 values = []
                 for c, pos in zip(spec.columns, positions):
+                    if c.row_ordinal:
+                        # 1-based 数据行序号：不取单元格，保证一 pid 多行不互相覆盖，
+                        # 且在线侧可按 row_no 还原原表顺序。
+                        values.append(_cast(str(ordinal), c.type))
+                        continue
                     raw = "" if pos is None or pos >= len(row) or row[pos] is None else row[pos]
                     val = str(raw)
                     if c.strip:

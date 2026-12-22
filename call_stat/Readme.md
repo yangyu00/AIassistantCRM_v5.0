@@ -20,17 +20,18 @@ Readme.md               本文件
 | 分业务 `byBusiness` | `POST /api/speechQryService` 里**每个 `productId`** 最终命中的业务对象类型 | `main.py::marketAssistant` 组装 `allScripts` 的循环 | 业务命中次数 |
 
 - 两者**分母不同**：一次带 N 个 `productId` 的主链路请求，总量 +1、分业务合计 +N；`GET /api/callStat` 只进总量，不进分业务；参数校验失败（未进入编排、没有产品对象）也不进分业务。
-- 业务 key 与五类路由一一对应（`services/routing.py::BUSINESS_KEY_BY_TYPE`）：
+- 业务 key 与六类路由一一对应（`services/routing.py::BUSINESS_KEY_BY_TYPE`）：
 
 | key | 路由 | 说明 |
 |---|---|---|
 | `opportunity_recall` | 1 | 商机回捞 `F09554/55/56`（3 个静态 ID） |
 | `loss_control` | 2 | 控损 `F09591`（1 个静态 ID） |
 | `diagnosis` | 3 | 诊断 8 表动态命中 |
-| `selling_point` | 4 | 卖点维表话术（诊断返回 `None` 后接手） |
-| `raw` | 5 | 兜底 `ProductInfoRaw`，响应 `code: "2"` |
+| `new_fallback` | 4 | **新兜底**：`product_info_and_scripts.xlsx` 三表，诊断返回 `None` 后先接手 |
+| `selling_point` | 5 | **旧兜底**（卖点维表话术）：新兜底数据不全后接手 |
+| `raw` | 6 | 兜底 `ProductInfoRaw`，响应 `code: "2"` |
 
-- 业务 key 是**代码常量**（`call_stat/business.py::BUSINESS_KEYS` 与 `services/routing.py::BUSINESS_KEY_BY_TYPE` 两份声明，改动必须同步），不是 `.env` 配置项；查询结果按这 5 个 key 补齐 0，库里出现过的历史 / 新增 key 也会保留在 `byBusiness` 里。
+- 业务 key 是**代码常量**（`call_stat/business.py::BUSINESS_KEYS` 与 `services/routing.py::BUSINESS_KEY_BY_TYPE` 两份声明，改动必须同步），不是 `.env` 配置项；查询结果按这 6 个 key 补齐 0，库里出现过的历史 / 新增 key 也会保留在 `byBusiness` 里。`call_business_sum` 以 `(date, business)` 为键，加业务 key 无需改表结构。
 - 只按业务类型分桶，**不按 `product_id`、不按状态码、不按用户**；需要更细粒度见第 10 节。
 
 ## 2. 运行与退出码
@@ -51,7 +52,7 @@ python -m call_stat --self-check                             # 自检，临时�
 
 | 层 | 文件 | 职责 |
 |---|---|---|
-| 口径 | `business.py` | `BUSINESS_KEYS` 五类常量 + key 合法性校验（零 I/O、零第三方依赖） |
+| 口径 | `business.py` | `BUSINESS_KEYS` 六个 key 常量 + key 合法性校验（零 I/O、零第三方依赖） |
 | 配置 | `config.py` | 读 `.env`、默认值与数值容错、冻结 `CallStatConfig`、产物路径越界校验 |
 | 存储 | `store.py` | SQLite 建两张表 / 读总量 / 读分业务 / 累加增量 / 读整月；只做 I/O，不持有全局状态 |
 | 计数 | `counter.py` | `RLock` + 四个全局字典；`startup` / `record_call` / `record_business_call` / `flush` / 查询；`atexit` 兜底 |
@@ -89,7 +90,7 @@ python -m call_stat --self-check                             # 自检，临时�
 - 是在线进程内的模块，不需要额外常驻进程；`python -m call_stat ...` 是按需查询 / 维护命令。
 - 调整阈值或查询路径只改 `call_stat/.env`，重启在线进程生效。
 - 部署时不要整目录覆盖 `call_stat/`；需要把数据挂到独立盘时，可把 `runtime/` 做成软链。
-- 新表 `call_business_sum` 由 `store.connect()` 的 `CREATE TABLE IF NOT EXISTS` 自动创建；历史日期没有分业务数据时，查询会按 5 个 key 补 0。
+- 新表 `call_business_sum` 由 `store.connect()` 的 `CREATE TABLE IF NOT EXISTS` 自动创建；历史日期没有分业务数据时，查询会按 6 个 key 补 0。
 
 ## 6. 存储与缓冲写入
 
@@ -167,9 +168,9 @@ for product_obj in product_obj_list:
 
 | 参数 | 返回 `result` |
 |---|---|
-| `date=2026-11-16` | `{"date": "...", "callCount": 123, "byBusiness": {"opportunity_recall": 40, "loss_control": 12, "diagnosis": 30, "selling_point": 38, "raw": 3}}` |
+| `date=2026-11-16` | `{"date": "...", "callCount": 123, "byBusiness": {"opportunity_recall": 40, "loss_control": 12, "diagnosis": 30, "new_fallback": 11, "selling_point": 38, "raw": 3}}` |
 | `date=...&business=diagnosis` | `{"date": "...", "business": "diagnosis", "callCount": 30}` |
-| `month=2026-11` | `{"month": "...", "days": [{"date": "...", "callCount": 0, "byBusiness": {5 个 key 补 0}}, ...]}` |
+| `month=2026-11` | `{"month": "...", "days": [{"date": "...", "callCount": 0, "byBusiness": {6 个 key 补 0}}, ...]}` |
 | `month=...&business=raw` | `{"month": "...", "business": "raw", "days": [{"date": "...", "callCount": 0}, ...]}` |
 
 ```bash
@@ -182,7 +183,7 @@ curl "http://host:8989/api/callStat?month=2026-11&business=selling_point"
 
 - 不传 `business` 时，原有字段 `date` / `callCount` / `month` / `days` 形状不变，只追加 `byBusiness` 字段。
 - 单日与月查询都读到完整累计（含尚未落库部分）：本进程有活动的日期用 `*_DAY_TOTAL`，历史日期用「库 + pending」。
-- 月查询按 `calendar.monthrange` 补齐整月每一天，无记录补 `0`（分业务按 5 个 key 各自补 0）。
+- 月查询按 `calendar.monthrange` 补齐整月每一天，无记录补 `0`（分业务按 6 个 key 各自补 0）。
 - 该 GET 自身也经过 middleware 计入总量，但计数在 `finally` 阶段，本次返回的 `callCount` 不含本次请求；**它不产生任何分业务计数**。
 - 日期 / 月份用正则 + `strptime` 严格校验；`business` 只允许小写字母 / 数字 / 下划线（SQL 全参数化），`BAD KEY!` 会被拒绝。
 
@@ -206,7 +207,7 @@ curl "http://host:8989/api/callStat?month=2026-11&business=selling_point"
 
 `--month YYYY-MM --export` 写出 `runtime/export/call_stat_YYYY-MM.csv`（UTF-8 BOM）：
 
-- 不筛选：`date,callCount,opportunity_recall,loss_control,diagnosis,selling_point,raw,other`；`other` 是库里出现过的、不在 5 个固定 key 里的累计值。
+- 不筛选：`date,callCount,opportunity_recall,loss_control,diagnosis,new_fallback,selling_point,raw,other`；`other` 是库里出现过的、不在 6 个固定 key 里的累计值。
 - 带 `--business KEY`：文件名 `call_stat_YYYY-MM_KEY.csv`，列 `date,business,callCount`。
 
 `python -m call_stat --self-check` 在 `runtime/selftest/` 用阈值 3 跑一遍并清理，断言：

@@ -16,6 +16,10 @@ class ColumnSpec:
     default: str = ""
     strip: bool = True
     optional: bool = False
+    # True 时该列不取 Excel 单元格，改填「本表第几条数据行」的 1-based 序号。
+    # 供一 product_id 多行的工作表（切入 / 拒绝挽留话术结果表）生成唯一主键，
+    # 并让在线侧能按原表顺序取「第一条命中」。
+    row_ordinal: bool = False
 
 
 @dataclass(frozen=True)

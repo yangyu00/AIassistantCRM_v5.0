@@ -31,7 +31,8 @@ MARKET_ASSISTANT_URL = "/api/speechQryService"
 
 # 业务路由（product_id → AVL 前缀、是否查 IOP 标签、产品对象工厂）统一在
 # services/routing.py，由 services/__init__.py 导出；本文件只保留在线服务的
-# 运行参数与请求级编排。分层与「四类业务 + 兜底」路由见 services/README.md。
+# 运行参数与请求级编排。分层与「五类业务 + 兜底」路由（含新兜底 / 旧兜底）
+# 见 services/README.md。
 
 configure_logging(LOG_DIR)
 
@@ -56,9 +57,10 @@ async def lifespan(app: FastAPI):
 # 本进程只读磁盘上的 db 文件：读哪些库、库里有哪些列、怎么查，全部由
 # services/db_config.py 独立声明，不引用后台写入侧的任何代码或配置。
 # 每请求经 services.dimensions 只读 dimensions.db：批量查 selling_points
-# （商机标签 ID 子集、卖点话术模块的产品名称 /「生成话术」/「兜底话术」/
-# 「匹配结果2」/「标签N」原文），再全表读一次 label_name_mapping（标签显示名）。
-# 两次都是 mode=ro、无进程级缓存；经 services.reader
+# （商机标签 ID 子集、旧兜底卖点话术的产品名称 /「生成话术」/「兜底话术」/
+# 「匹配结果2」/「标签N」原文），全表读一次 label_name_mapping（标签显示名），
+# 再一次批量查新兜底三表（product_info_and_scripts.xlsx 落库后的原始行）。
+# 三次都是 mode=ro、无进程级缓存；经 services.reader
 # 只读业务库；在线进程的写入只有两处旁路：调用量统计
 # （call_stat/runtime/call_sum.db）与请求采集日志（req_log/runtime/req_log.db），
 # 二者都不参与话术响应组装。每日 AVL 导出 / SFTP 回传由独立的 req_log 进程负责。
@@ -176,11 +178,17 @@ async def marketAssistant(args: Args, request: Request):
     # 换成营销助手显示名字。
     # 表缺失 / 列漂移降级 {}，辅助画像直接用 IOP 原名，输出结构不变。
     label_name_mapping = dimensions.load_label_name_mapping()
+    # 新兜底三表（product_info_and_scripts.xlsx → dimensions.db）：
+    # 一次 mode=ro 连接批量查回本次全部 productId 的原始行，只透传给对象工厂。
+    # 表 / 列缺失或查询异常降级 {}，路由会继续走旧兜底，不抛给在线接口。
+    new_fallback = dimensions.load_new_fallback(
+        [one.id for one in args.productId])
     product_obj_list = []
     for one_product_obj in args.productId:
-        # 商机回捞（辅助画像）、诊断链路（话术 #标签名& → IOP 值）与卖点话术
-        # 模块（辅助画像 + 命中哪组切入 / 挽留话术）都需要标签，由业务层
-        # need_labels() 声明；提供者保证整请求最多查一次 IOP，控损不触发查询。
+        # 商机回捞（辅助画像）、诊断链路（话术 #标签名& → IOP 值）、新兜底
+        # （判断条件求值 + #标签ID& 替换）与旧兜底卖点话术模块（辅助画像 +
+        # 命中哪组切入 / 挽留话术）都需要标签，由业务层 need_labels() 声明；
+        # 提供者保证整请求最多查一次 IOP，控损不触发查询。
         # 逐个判断等价于对全部 ID 取并集，不会因首个 ID 不需要而漏查。
         # 「要不要拼画像」不在这里判断：商机对象持有画像组件，卖点话术按维表
         # 「标签ID」子集自行拼装，空标签 / 空标签 ID 子集时自然返回空串。
@@ -190,7 +198,8 @@ async def marketAssistant(args: Args, request: Request):
             one_product_obj.id, args.telnum,
             custom_label_info=custom_label_info,
             selling_points=selling_points,
-            label_name_mapping=label_name_mapping))
+            label_name_mapping=label_name_mapping,
+            new_fallback=new_fallback))
 
     if (label_provider.degraded_reason
             and label_provider.degraded_reason not in ("ok", "ok_empty")):
@@ -200,13 +209,14 @@ async def marketAssistant(args: Args, request: Request):
             f"影响：无辅助画像 + 切入/挽留话术回落兜底组")
 
     # 输出话术
-    # 商机回捞 / 控损 / 诊断 / 卖点话术四类业务对象返回 code=0；其余兜底 code=2。
+    # 商机回捞 / 控损 / 诊断 / 新兜底 / 旧兜底（卖点话术）五类业务对象返回
+    # code=0；其余兜底 code=2。
     # 这里按对象类型判定，不能靠 product_name 是否为空：兜底对象也可能因
     # 维表残留拿到非空名称，只看它会返回 code=0 + 空话术，看起来成功、实际无内容。
     allScripts = []
     for product_obj in product_obj_list:
         my_log.info(product_obj)
-        # 分业务调用量：按五类路由最终命中的对象类型埋点，一个 productId 计一次。
+        # 分业务调用量：按六类路由最终命中的对象类型埋点，一个 productId 计一次。
         # 与下面判定 code 用的是同一组 isinstance；兜底对象单独记到 raw。
         # 统计是旁路：只在内存累加（达到阈值才落库），任何异常都只记日志，
         # 绝不阻断话术响应。

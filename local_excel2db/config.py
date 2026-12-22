@@ -137,12 +137,21 @@ def _column(c: Any, table: str, version_column: str,
     seen_cols.add(col)
 
     source, index = c.get("source"), c.get("column_index")
-    _need(source or index, f"{table}.{col}: 需提供 source 或 column_index")
+    ordinal = bool(c.get("row_ordinal", False))
+    _need(source or index or ordinal,
+          f"{table}.{col}: 需提供 source / column_index / row_ordinal")
+    _need(not (ordinal and (source or index)),
+          f"{table}.{col}: row_ordinal 不能与 source / column_index 同时出现")
     if index is not None:
         index = int(index)
         _need(index >= 1, f"{table}.{col}: column_index 需 >= 1")
     typ = str(c.get("type", "TEXT")).upper()
     _need(typ in _TYPES, f"{table}.{col}: 不支持的类型 {typ}")
+    # 序号要参与 ORDER BY / 主键，必须是 INTEGER，否则 TEXT 会按字典序排。
+    _need(not ordinal or typ == "INTEGER",
+          f"{table}.{col}: row_ordinal 列类型必须是 INTEGER")
+    _need(not ordinal or not c.get("optional", False),
+          f"{table}.{col}: row_ordinal 列不能设为 optional")
     return ColumnSpec(
         source=source,
         column_index=index,
@@ -151,6 +160,7 @@ def _column(c: Any, table: str, version_column: str,
         default=str(c.get("default", "")),
         strip=bool(c.get("strip", True)),
         optional=bool(c.get("optional", False)),
+        row_ordinal=ordinal,
     )
 
 

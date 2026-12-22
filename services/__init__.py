@@ -1,4 +1,4 @@
-"""``services``：在线话术业务层（读取 + 路由 + 四类业务的话术重组）。"""
+"""``services``：在线话术业务层（读取 + 路由 + 五类业务的话术重组）。"""
 from __future__ import annotations
 
 # 延迟导出：(模块名, 属性名)。模块名可含点号（子包内的模块）。
@@ -13,7 +13,7 @@ _LAZY_EXPORTS = {
     "split_label_ids": ("dimensions", "split_label_ids"),
     "load_selling_points": ("dimensions", "load_selling_points"),
     "load_label_name_mapping": ("dimensions", "load_label_name_mapping"),
-    # 四类业务对象（业务包按业务名命名，对外用语义化类名）
+    # 五类业务对象（业务包按业务名命名，对外用语义化类名）
     "ProductInfoByOpportunityRecall": (
         "opportunity_recall", "ProductInfoByOpportunityRecall"),
     "ProductInfoByLossControl": (
@@ -24,6 +24,13 @@ _LAZY_EXPORTS = {
         "selling_point_script", "ProductInfoBySellingPoint"),
     "build_selling_point_object": (
         "selling_point_script", "build_selling_point_object"),
+    # 新兜底（诊断与旧兜底之间新增的一层）
+    "ProductInfoByNewFallback": (
+        "new_fallback_script", "ProductInfoByNewFallback"),
+    "build_new_fallback_object": (
+        "new_fallback_script", "build_new_fallback_object"),
+    "load_new_fallback": ("dimensions", "load_new_fallback"),
+    "NewFallbackRows": ("dimensions", "NewFallbackRows"),
     # 路由与 IOP 查询依赖
     "need_labels": ("routing", "need_labels"),
     "build_product_object": ("routing", "build_product_object"),
@@ -40,7 +47,7 @@ _LAZY_EXPORTS = {
 
 _SUBMODULES = ("reader", "dimensions", "routing",
                "opportunity_recall", "loss_control", "diagnosis",
-               "selling_point_script")
+               "new_fallback_script", "selling_point_script")
 
 
 def __getattr__(name):
@@ -63,17 +70,19 @@ __all__ = [
     # 子模块
     "reader", "dimensions", "routing",
     "opportunity_recall", "loss_control", "diagnosis",
-    "selling_point_script",
+    "new_fallback_script", "selling_point_script",
     # 公共基类、画像组件与兜底对象
     "ProductInfoBase", "AuxiliaryPortrait", "ProductInfoRaw",
     "build_auxiliary_portrait",
     # 卖点维表读取侧
     "SellingPointRow", "split_label_ids", "load_selling_points",
     "load_label_name_mapping",
-    # 四类业务对象
+    # 五类业务对象
     "ProductInfoByOpportunityRecall", "ProductInfoByLossControl",
     "ProductInfoByDiagnosis", "build_diagnosis_record",
     "ProductInfoBySellingPoint", "build_selling_point_object",
+    "ProductInfoByNewFallback", "build_new_fallback_object",
+    "load_new_fallback", "NewFallbackRows",
     "need_labels", "build_product_object", "BUSINESS_OBJECT_TYPES",
     "BUSINESS_KEY_BY_TYPE", "business_key_of",
     "OPPORTUNITY_RECALL_AVLS", "LOSS_CONTROL_AVLS",
